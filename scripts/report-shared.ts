@@ -61,7 +61,7 @@ export interface WorkResult {
  * trajectory, sampled after every state-changing operation (each tap and
  * each individual boarding step inside settle(), not just once per tap).
  */
-function pressureFromTaps(level: LevelData, taps: readonly number[], freeSlots: number): number {
+export function pressureFromTaps(level: LevelData, taps: readonly number[], freeSlots: number): number {
   const sim = new Sim(level, { unlockedSlots: freeSlots });
   let sum = 0;
   let samples = 0;

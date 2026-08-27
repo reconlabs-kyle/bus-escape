@@ -1,22 +1,37 @@
-// Curated-level catalog loader (plan §4 M5-T0). Deliberately does NOT do a
-// static `import levelsJson from './levels.json'`: that file is generated
-// and committed by M5-T1 only after the G2 difficulty gate passes (plan §2.3
-// axis C) — a static import of a not-yet-existing file would fail
-// `tsc --noEmit` for the whole project right now. Instead this module reads
-// the file lazily from disk at call time, so it compiles and is unit-testable
-// today (against the "not generated yet" error path and against hand-built
-// fixtures via `parseLevelCatalog`), and starts serving real data with zero
-// code changes the moment M5-T1 lands the file.
+// Curated-level catalog loader (plan §4 M5-T0/M5-T1). This file now has TWO
+// loading paths, deliberately kept side by side:
 //
-// Node-only by design (`node:fs`) — this is the loader used by scripts
-// (gen-levels/report/pilot) and by tests (test/app.headless.test.ts etc.),
-// all Node contexts. Browser wiring (main.ts) is a later-wave decision
-// (M3-T5); Vite can bundle a plain `import levelsJson from './levels.json'`
-// natively once the file exists, reusing `parseLevelCatalog`/
-// `isCuratedLevelRecord` from here for validation without pulling `node:fs`
-// into the client bundle.
+//  1. `getLevel`/`hasLevel`/`levelCount` below — the ORIGINAL node:fs, lazy,
+//     on-first-call loader. Pre-M5-T1 this intentionally avoided a static
+//     `import levelsJson from './levels.json'` (that file didn't exist yet,
+//     and a static import of a missing file fails `tsc --noEmit` for the
+//     whole project). It's kept exactly as-is post-M5-T1 too, per that
+//     task's brief ("기존 node 경로는 테스트용으로 보존") — this is the path
+//     scripts (gen-levels/report/pilot) and node-environment tests use.
+//
+//  2. `levelCatalog` further down — the NEW browser-safe loader (M5-T1),
+//     viable now that levels.json actually exists on disk: a plain static
+//     `import rawLevelsJson from './levels.json'`, resolved by whichever
+//     bundler processes this file (Vite for src/main.ts in the browser,
+//     Node/tsx/vitest's own JSON-import support everywhere else) — no
+//     node:fs, so it's safe to bundle into the client. Grouped under one
+//     object (not three more top-level functions) purely because a single
+//     module can't export two functions both named `getLevel`; the method
+//     names/signatures inside match path 1's exactly, so callers can use
+//     `levelCatalog.getLevel(n)` / `.hasLevel(n)` / `.levelCount()`
+//     interchangeably with the path-1 functions' own shapes.
+//
+// Behavioral note: adding path 2's static import means importing THIS
+// MODULE AT ALL now requires levels.json to exist and parse successfully
+// (a load-time import error, not a lazy first-call error) — acceptable
+// because M5-T1 commits levels.json in the same change that adds this, so
+// the file is never actually absent from here on; the "absent" branch in
+// test/levels.test.ts (pre-M5-T1 behavior) is retained purely as a record
+// of path 1's own historical contract, gated by describe.runIf so it
+// naturally stops running once the file exists.
 
 import { readFileSync } from 'node:fs';
+import rawLevelsJson from './levels.json';
 import { fileURLToPath } from 'node:url';
 import type { CuratedLevelRecord } from '../core/types';
 import { isCuratedLevelRecord } from './schema';
@@ -104,3 +119,31 @@ export function getLevel(id: number): CuratedLevelRecord {
 export function levelCount(): number {
   return loadCatalog().length;
 }
+
+// ---------------------------------------------------------------------------
+// Browser-safe static-import loader (M5-T1 item 3) — see module header.
+// ---------------------------------------------------------------------------
+
+const staticCatalog: readonly CuratedLevelRecord[] = parseLevelCatalog(rawLevelsJson);
+
+/**
+ * Browser-safe curated-level catalog: same three lookups as the node-path
+ * functions above, sourced from the static JSON import instead of
+ * `node:fs`. Intended consumer is `src/main.ts` (M3-T5, Lane D) — the
+ * node-path lazy loader above remains what scripts/tests use.
+ */
+export const levelCatalog = {
+  getLevel(id: number): CuratedLevelRecord {
+    const found = staticCatalog.find((level) => level.id === id);
+    if (!found) {
+      throw new Error(`levels: no curated level with id ${id} (catalog has ${staticCatalog.length} entries)`);
+    }
+    return found;
+  },
+  hasLevel(id: number): boolean {
+    return staticCatalog.some((level) => level.id === id);
+  },
+  levelCount(): number {
+    return staticCatalog.length;
+  },
+};

@@ -9,8 +9,12 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { isCuratedLevelRecord, isLevelData } from '../src/levels/schema';
-import { __resetCacheForTests, getLevel, hasLevel, levelCount, parseLevelCatalog } from '../src/levels/index';
+import { __resetCacheForTests, getLevel, hasLevel, levelCatalog, levelCount, parseLevelCatalog } from '../src/levels/index';
 import type { CuratedLevelRecord, LevelData, VehicleDef } from '../src/core/types';
+import { CAPACITY } from '../src/core/rules';
+import { verify } from '../src/core/solver';
+import { Sim } from '../src/core/sim';
+import { BAND_TABLE } from '../src/core/difficulty';
 
 const LEVELS_JSON_PATH = fileURLToPath(new URL('../src/levels/levels.json', import.meta.url));
 const LEVELS_JSON_EXISTS = existsSync(LEVELS_JSON_PATH);
@@ -163,5 +167,97 @@ describe('level loader (src/levels/index.ts)', () => {
       expect(level.id).toBe(1);
       expect(isCuratedLevelRecord(level)).toBe(true);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// AC#1 (plan §3): curated-50 catalog checks. Gated on levels.json's actual
+// on-disk presence via describe.runIf, same convention as the loader tests
+// above — pre-M5-T1 this whole block is a no-op skip, not a failure.
+// ---------------------------------------------------------------------------
+
+describe.runIf(LEVELS_JSON_EXISTS)('curated 50-level catalog (AC#1, M5-T1)', () => {
+  const levels: CuratedLevelRecord[] = Array.from({ length: 50 }, (_, i) => getLevel(i + 1));
+
+  it('has exactly ids 1..50, each verified with the required provenance fields', () => {
+    expect(levels.map((l) => l.id)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
+    for (const level of levels) {
+      expect(level.verified).toBe(true);
+      expect(level.solvedByCount).toBeGreaterThanOrEqual(1);
+      expect(level.solvedByCount).toBeLessThanOrEqual(9);
+      expect(level.randomWinRate).toBeGreaterThanOrEqual(0);
+      expect(level.randomWinRate).toBeLessThanOrEqual(1);
+      expect(level.difficulty).toBeGreaterThanOrEqual(1);
+      expect(level.difficulty).toBeLessThanOrEqual(10);
+      expect(level.taps.length).toBeGreaterThan(0);
+      expect(level.policies.length).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it('queue.length === sum of vehicle capacities for every level (spec rule 5)', () => {
+    for (const level of levels) {
+      const totalCapacity = level.vehicles.reduce((sum, v) => sum + CAPACITY[v.kind], 0);
+      expect(level.queue.length).toBe(totalCapacity);
+    }
+  });
+
+  it('every level re-verifies (fresh multi-policy solver.verify()) — 50/50 accepted', () => {
+    let accepted = 0;
+    for (const level of levels) {
+      const result = verify(level, { policies: 'all', maxSolves: 9, maxMs: Number.POSITIVE_INFINITY });
+      if (result.accepted) accepted++;
+      else console.error(`[levels.test] re-verify FAILED for level ${level.id}`);
+    }
+    expect(accepted).toBe(50);
+  });
+
+  it('every level\'s recorded taps sequence replays to a win against a fresh new Sim(level, { unlockedSlots: 4 })', () => {
+    let won = 0;
+    for (const level of levels) {
+      const sim = new Sim(level, { unlockedSlots: 4 });
+      for (const vehicleId of level.taps) {
+        const result = sim.tap(vehicleId);
+        expect(result).toBe('exited');
+        sim.settle();
+      }
+      if (sim.status === 'won') won++;
+      else console.error(`[levels.test] taps replay left level ${level.id} in status '${sim.status}'`);
+    }
+    expect(won).toBe(50);
+  });
+
+  it('every level id falls in its declared band\'s levelRange, and vehicle/color counts stay within that band\'s ranges', () => {
+    for (const level of levels) {
+      const band = BAND_TABLE.find((b) => level.id >= b.levelRange[0] && level.id <= b.levelRange[1]);
+      expect(band, `no band covers level id ${level.id}`).toBeDefined();
+      const colors = new Set(level.vehicles.map((v) => v.color)).size;
+      expect(level.vehicles.length).toBeGreaterThanOrEqual(band!.vehicleRange[0] - 2 * 3); // relaxation ladder headroom (generator.ts: up to 3 steps of -2 vehicles)
+      expect(level.vehicles.length).toBeLessThanOrEqual(band!.vehicleRange[1]);
+      expect(colors).toBeGreaterThanOrEqual(1);
+      expect(colors).toBeLessThanOrEqual(band!.colorRange[1]);
+    }
+  });
+
+  it('difficulty is non-decreasing band-to-band (each band\'s min difficulty >= the previous band\'s max)', () => {
+    let previousBandMax = 0;
+    for (const band of BAND_TABLE) {
+      const inBand = levels.filter((l) => l.id >= band.levelRange[0] && l.id <= band.levelRange[1]);
+      expect(inBand.length).toBe(band.levelRange[1] - band.levelRange[0] + 1);
+      const difficulties = inBand.map((l) => l.difficulty);
+      const bandMin = Math.min(...difficulties);
+      const bandMax = Math.max(...difficulties);
+      expect(bandMin).toBeGreaterThanOrEqual(previousBandMax);
+      previousBandMax = bandMax;
+    }
+  });
+
+  it('the browser-safe static-import loader (levelCatalog) agrees with the node-path loader on every id', () => {
+    expect(levelCatalog.levelCount()).toBe(levelCount());
+    for (let id = 1; id <= 50; id++) {
+      expect(levelCatalog.hasLevel(id)).toBe(true);
+      expect(levelCatalog.getLevel(id)).toEqual(getLevel(id));
+    }
+    expect(levelCatalog.hasLevel(0)).toBe(false);
+    expect(() => levelCatalog.getLevel(0)).toThrow(/no curated level with id 0/);
   });
 });

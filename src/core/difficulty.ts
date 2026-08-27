@@ -8,6 +8,7 @@
 // not a game-play measurement (see plan §6.2 G2 confounding warning).
 
 import type { VehicleKind } from './types';
+import { MAX_GRID } from './rules';
 
 export type Band = 'B1' | 'B2' | 'B3' | 'B4' | 'B5';
 
@@ -22,9 +23,47 @@ export interface BandParams {
   kindMix: KindMix;
   /** Generator input only — see file header. */
   targetFreeRatio: number;
+  /**
+   * EA-1 correction (2026-08-27, plan §"Execution Amendments"): this column
+   * is NOT a difficulty axis. The shuffle-ablation control group measured
+   * Δ = R(B5 params, B1 shuffle) − R(B5 params, B5 shuffle) = 0.0000 ≤ h
+   * (reports/difficulty-report.md), which is the G2 branch rule's explicit
+   * trigger for dropping "shuffleStrength as a second difficulty layer"
+   * (plan §5 R1 mitigation 2) from the mitigation list entirely. Difficulty
+   * separation across bands is carried instead by colors/vehicleCount/
+   * densityMax/targetFreeRatio (the placement-bias driver) and kindMix —
+   * see G2's re-judged (ㄷ) condition, now dependencyDepth-only. This field
+   * is kept ONLY as a queue-shuffle *variety* knob (limitedShuffle's
+   * lookahead window in generator.ts) — flavor/pacing, not a solved-ness
+   * lever. Do not tune it expecting a difficulty change.
+   */
   shuffleStrength: 'strong' | 'medium' | 'weak' | 'minimal';
   /** 'mask' = irregular lot shape; 'full' = full rectangular MAX_GRID (120 cells). */
   mask: 'mask' | 'full';
+  /**
+   * Explicit per-band grid dimensions (M5-T1, EA-1 follow-up: "M5-T1
+   * 큐레이션은 밴드 그리드 치수를 명시적으로 확정할 것"). BAND_TABLE is now
+   * the single source of truth for these — scripts/gen-levels.ts and
+   * src/levels/endless.ts read them directly instead of re-deriving a
+   * heuristic.
+   *
+   * Contract-defect note: scripts/pilot.ts and scripts/report.ts (Lane A,
+   * already executed and committed pre-M5-T1) compute their OWN grid
+   * dimensions via scripts/band-grid.ts's gridDimsForBand() heuristic, and
+   * — a real defect this note documents rather than silently papering over
+   * — never actually apply the `mask` policy above at all: every band in
+   * that already-passed G2 population was generated on a full rectangular
+   * grid, B1–B3 included. That population's G2 verdict is unaffected (G2
+   * judges measured simulation OUTPUT trends across bands, not mask
+   * shape), so it is not being re-run for this. The values below are
+   * sized independently for the curated-50 pipeline specifically to
+   * accommodate a REAL irregular mask for B1–B3 (see gen-levels.ts's
+   * corner-cut mask builder) with comfortable MIN_SLACK_CELLS headroom
+   * after cutting — they are close to but not identical to what
+   * gridDimsForBand() would have picked for an unmasked grid.
+   */
+  gridW: number;
+  gridH: number;
 }
 
 export const BAND_TABLE: readonly BandParams[] = [
@@ -37,6 +76,8 @@ export const BAND_TABLE: readonly BandParams[] = [
     targetFreeRatio: 0.5,
     shuffleStrength: 'strong',
     mask: 'mask',
+    gridW: 8,
+    gridH: 8,
   },
   {
     band: 'B2',
@@ -47,6 +88,8 @@ export const BAND_TABLE: readonly BandParams[] = [
     targetFreeRatio: 0.4,
     shuffleStrength: 'strong',
     mask: 'mask',
+    gridW: 10,
+    gridH: 9,
   },
   {
     band: 'B3',
@@ -57,6 +100,8 @@ export const BAND_TABLE: readonly BandParams[] = [
     targetFreeRatio: 0.32,
     shuffleStrength: 'medium',
     mask: 'mask',
+    gridW: 11,
+    gridH: 10,
   },
   {
     band: 'B4',
@@ -67,6 +112,8 @@ export const BAND_TABLE: readonly BandParams[] = [
     targetFreeRatio: 0.25,
     shuffleStrength: 'weak',
     mask: 'full',
+    gridW: MAX_GRID.w,
+    gridH: MAX_GRID.h,
   },
   {
     band: 'B5',
@@ -78,6 +125,8 @@ export const BAND_TABLE: readonly BandParams[] = [
     targetFreeRatio: 0.18,
     shuffleStrength: 'minimal',
     mask: 'full',
+    gridW: MAX_GRID.w,
+    gridH: MAX_GRID.h,
   },
 ];
 

@@ -1,1 +1,407 @@
-[]
+{
+  "densityMax": 0.78,
+  "minSlackCells": 4,
+  "verifySlots": 4,
+  "levels": [
+    {
+      "id": 1,
+      "band": "B1",
+      "seed": 226214301,
+      "vehicleCount": 8,
+      "colors": 2,
+      "digest": "b0861cf69d101e0c947086b2401b30d0661c471a66fbc1d09ecc08d01b4f25f7"
+    },
+    {
+      "id": 2,
+      "band": "B1",
+      "seed": 2868339321,
+      "vehicleCount": 9,
+      "colors": 2,
+      "digest": "ce690ab21d0bc3a6901102276321a5e7478068da4f8e8fc4c2c812485de3c6b3"
+    },
+    {
+      "id": 3,
+      "band": "B1",
+      "seed": 3214059150,
+      "vehicleCount": 9,
+      "colors": 2,
+      "digest": "27741b83e86e257eb8ed0b092b3666a1f401a6d7292fe103913aeecaf328df63"
+    },
+    {
+      "id": 4,
+      "band": "B1",
+      "seed": 3316469250,
+      "vehicleCount": 10,
+      "colors": 2,
+      "digest": "0e418571bdfc3f2ed26b70c4e32d4d21f169d5c37b6b45e8f11e6549c79455b1"
+    },
+    {
+      "id": 5,
+      "band": "B1",
+      "seed": 4096575759,
+      "vehicleCount": 11,
+      "colors": 2,
+      "digest": "19266bbefe6cb465ff7567a7ee88d74677626ade815048cf0612cf0d8df09875"
+    },
+    {
+      "id": 6,
+      "band": "B1",
+      "seed": 3584253590,
+      "vehicleCount": 11,
+      "colors": 3,
+      "digest": "2b9ab90312fd367f8ff1759e9df2977382c649ec650507a9aacccf3ecc57a9dc"
+    },
+    {
+      "id": 7,
+      "band": "B1",
+      "seed": 2599508723,
+      "vehicleCount": 12,
+      "colors": 3,
+      "digest": "84300cd9d17988b354b3eba065f91c5323c445fed3187067774397bbb60f1e46"
+    },
+    {
+      "id": 8,
+      "band": "B1",
+      "seed": 1051910520,
+      "vehicleCount": 13,
+      "colors": 3,
+      "digest": "1bcfc54589e2bafa475769f9f851abfd9f1f0865d40c2464346db5c5e98098f8"
+    },
+    {
+      "id": 9,
+      "band": "B1",
+      "seed": 1139902092,
+      "vehicleCount": 13,
+      "colors": 3,
+      "digest": "31eb50285de3cf4ccddd6bf5840321f2f581b3dfc2f3ab5b8723cbc13e4a9554"
+    },
+    {
+      "id": 10,
+      "band": "B1",
+      "seed": 573154070,
+      "vehicleCount": 14,
+      "colors": 3,
+      "digest": "4185333a3c1b8c1f2024f46d2f89c9248fef9215e8973dbefbc0759a2b8b8085"
+    },
+    {
+      "id": 11,
+      "band": "B2",
+      "seed": 2610268182,
+      "vehicleCount": 14,
+      "colors": 3,
+      "digest": "2c400131d15617e7a94b243c4f8ea8bf991c86439807a5747f8c9671aaa65a6e"
+    },
+    {
+      "id": 12,
+      "band": "B2",
+      "seed": 2990765299,
+      "vehicleCount": 15,
+      "colors": 3,
+      "digest": "6ffb80e53707988349e11d9f2befc04d2c94480ab0bff7a5411001863afc75f5"
+    },
+    {
+      "id": 13,
+      "band": "B2",
+      "seed": 2049620076,
+      "vehicleCount": 16,
+      "colors": 3,
+      "digest": "08df2348a8ef68968eae28c3188deed54d6198f0294de9f6fa80f399dfc9f919"
+    },
+    {
+      "id": 14,
+      "band": "B2",
+      "seed": 2605188454,
+      "vehicleCount": 17,
+      "colors": 3,
+      "digest": "81ffde297b8fdc85cb1b670ed6da8e85eb356d96cdf358d9739578c4b07eb964"
+    },
+    {
+      "id": 15,
+      "band": "B2",
+      "seed": 961973655,
+      "vehicleCount": 18,
+      "colors": 3,
+      "digest": "585f2b4861e10b7f56adf3fb172d4f73c4f0db1455696d1ae1690be23413114a"
+    },
+    {
+      "id": 16,
+      "band": "B2",
+      "seed": 3957749557,
+      "vehicleCount": 18,
+      "colors": 4,
+      "digest": "585874b5caf1079941510519ee107bcf5bd1ea1c24d79a6ead234f74d71230d0"
+    },
+    {
+      "id": 17,
+      "band": "B2",
+      "seed": 1248550951,
+      "vehicleCount": 19,
+      "colors": 4,
+      "digest": "e1feb162f52518a4d473991d8761e0671e6f377616e5aac4966bd3e7b7d89a36"
+    },
+    {
+      "id": 18,
+      "band": "B2",
+      "seed": 2835188745,
+      "vehicleCount": 20,
+      "colors": 4,
+      "digest": "f9b5bafb3a2217c386f9cff5269fba056dc09b278cde5ae754ab5706c999df45"
+    },
+    {
+      "id": 19,
+      "band": "B2",
+      "seed": 801092433,
+      "vehicleCount": 21,
+      "colors": 4,
+      "digest": "dee6bacd51513cccffd57a1814544288ceb09315ddfabf9fae42262e9756ae70"
+    },
+    {
+      "id": 20,
+      "band": "B2",
+      "seed": 3539485529,
+      "vehicleCount": 22,
+      "colors": 4,
+      "digest": "76713bd94e0843f85ed7f111245eb3f9d17c845d9115329a1ee9577036b2e4bc"
+    },
+    {
+      "id": 21,
+      "band": "B3",
+      "seed": 3438319793,
+      "vehicleCount": 22,
+      "colors": 4,
+      "digest": "cf841dc179f16c861ce7e59c95a9bdb89115e7152b868c218161f333f2804303"
+    },
+    {
+      "id": 22,
+      "band": "B3",
+      "seed": 819852222,
+      "vehicleCount": 23,
+      "colors": 4,
+      "digest": "e548a858e12efca24936ac2df857292a44258aea7ba335456b945d9ab4dbcc4a"
+    },
+    {
+      "id": 23,
+      "band": "B3",
+      "seed": 3096910163,
+      "vehicleCount": 24,
+      "colors": 4,
+      "digest": "8c65fea8dea8cdc3455434202e27c2c6af61ceab9fde3171a6863097a5aa4e10"
+    },
+    {
+      "id": 24,
+      "band": "B3",
+      "seed": 156461215,
+      "vehicleCount": 25,
+      "colors": 4,
+      "digest": "599e1f42b05d7852c47594daddf89de011fab1353bc3ebcd365b9fa400d4c2d1"
+    },
+    {
+      "id": 25,
+      "band": "B3",
+      "seed": 358750177,
+      "vehicleCount": 26,
+      "colors": 4,
+      "digest": "a14bd9abc674d6d9d1d290d24d33977ee106b232315704cc20523e24ae56d28c"
+    },
+    {
+      "id": 26,
+      "band": "B3",
+      "seed": 338636178,
+      "vehicleCount": 26,
+      "colors": 5,
+      "digest": "1650b69892c549c6d97b67cab6fd45b5782d3726bc22e8976c3fc1657b25834d"
+    },
+    {
+      "id": 27,
+      "band": "B3",
+      "seed": 479721314,
+      "vehicleCount": 27,
+      "colors": 5,
+      "digest": "fe01b9cbb1ac2fe8af948f76c273ca258c732df09962814203fb19f15a401a2b"
+    },
+    {
+      "id": 28,
+      "band": "B3",
+      "seed": 2784399220,
+      "vehicleCount": 28,
+      "colors": 5,
+      "digest": "eb460dab28ea61799678a8df1539d3161fdf2b3a44b65c9bfdbc17dc8f3c582b"
+    },
+    {
+      "id": 29,
+      "band": "B3",
+      "seed": 1728908313,
+      "vehicleCount": 29,
+      "colors": 5,
+      "digest": "d1e4a956f49698abc00fae580dbf40ad46e695548aa4840617cd2ec7c8023c07"
+    },
+    {
+      "id": 30,
+      "band": "B3",
+      "seed": 442386594,
+      "vehicleCount": 30,
+      "colors": 5,
+      "digest": "06ea7789caa98387844a426a7e40f34ecbd65fba848ecf34b238a3784402e430"
+    },
+    {
+      "id": 31,
+      "band": "B4",
+      "seed": 3772629966,
+      "vehicleCount": 30,
+      "colors": 5,
+      "digest": "12e0f22d45abacd324112b6dbc70a8e7c9fe55add98d2e458e2066a7e7a0b2dd"
+    },
+    {
+      "id": 32,
+      "band": "B4",
+      "seed": 2252060166,
+      "vehicleCount": 31,
+      "colors": 5,
+      "digest": "bb9bba7db7833afb6edafbf7d9a720110f3d3042522d338cd90757e0ec87bf6e"
+    },
+    {
+      "id": 33,
+      "band": "B4",
+      "seed": 3910622253,
+      "vehicleCount": 32,
+      "colors": 5,
+      "digest": "a3840bb45c36d57ab08fd9a0de5c681b6fc0196d1309103d4d6dcfbe1b692086"
+    },
+    {
+      "id": 34,
+      "band": "B4",
+      "seed": 4157451727,
+      "vehicleCount": 33,
+      "colors": 6,
+      "digest": "d439c5126c3c8d937cda433f7e5720d18684039edbfa94aac705e91e72ee3ace"
+    },
+    {
+      "id": 35,
+      "band": "B4",
+      "seed": 3047536997,
+      "vehicleCount": 34,
+      "colors": 6,
+      "digest": "2b4d43d55e559b3b1c7edc7b2c57804bd79a2ad89ab9890c5aa98d7c3e404abb"
+    },
+    {
+      "id": 36,
+      "band": "B4",
+      "seed": 2748497770,
+      "vehicleCount": 36,
+      "colors": 6,
+      "digest": "b12d6f56153ce97f2ee4d05028f21454cf1fbd5b8520d9512b3aee4cbacec5e2"
+    },
+    {
+      "id": 37,
+      "band": "B4",
+      "seed": 2395172028,
+      "vehicleCount": 37,
+      "colors": 6,
+      "digest": "083414202e953620fdb8b8326d371ab8faf3fe2c7844a0155d8973d7dee93c43"
+    },
+    {
+      "id": 38,
+      "band": "B4",
+      "seed": 4062050716,
+      "vehicleCount": 38,
+      "colors": 7,
+      "digest": "f7433d7062ccb731133c263fa36d6e29dc25612c1d3c9e9a9e685d7490aa110f"
+    },
+    {
+      "id": 39,
+      "band": "B4",
+      "seed": 23911250,
+      "vehicleCount": 39,
+      "colors": 7,
+      "digest": "bd51d6bdd49cff3c2d1a0bccb47680e615d0fc622b2a8e32ce6c914275cfbac0"
+    },
+    {
+      "id": 40,
+      "band": "B4",
+      "seed": 3548149146,
+      "vehicleCount": 40,
+      "colors": 7,
+      "digest": "edf6974fac672aa5b94e86b7cf8a5bf498213871600a03f05f50be51d60908a6"
+    },
+    {
+      "id": 41,
+      "band": "B5",
+      "seed": 653574293,
+      "vehicleCount": 40,
+      "colors": 7,
+      "digest": "575a9a60db6025386ae89a202ffd8ac0531f96ecc2fe3675d37c176aa766e4fa"
+    },
+    {
+      "id": 42,
+      "band": "B5",
+      "seed": 2061797543,
+      "vehicleCount": 40,
+      "colors": 7,
+      "digest": "549d7cf4bb5d3c1e58e70cfa44d0fd876a309f8276dfe1d199e49433561fda48"
+    },
+    {
+      "id": 43,
+      "band": "B5",
+      "seed": 3213831992,
+      "vehicleCount": 41,
+      "colors": 7,
+      "digest": "2078253c90459ab8bfc0de8999c4983116def2cd0893cbe54fda215a7735d31b"
+    },
+    {
+      "id": 44,
+      "band": "B5",
+      "seed": 93247370,
+      "vehicleCount": 41,
+      "colors": 7,
+      "digest": "837a8b0d6fbe2baa4db50e685444ab9431c22d5b5cdb1a79e7c256bfdf6a876a"
+    },
+    {
+      "id": 45,
+      "band": "B5",
+      "seed": 1318663451,
+      "vehicleCount": 41,
+      "colors": 7,
+      "digest": "b894baf086d04bc2034bed166d1bcf3bb8dedcb412666847ed6854c067e80204"
+    },
+    {
+      "id": 46,
+      "band": "B5",
+      "seed": 2917583532,
+      "vehicleCount": 42,
+      "colors": 8,
+      "digest": "11f288fcad445795c6f9c11973f637119a36efc8f6a48faed431694cc060e929"
+    },
+    {
+      "id": 47,
+      "band": "B5",
+      "seed": 1233772660,
+      "vehicleCount": 42,
+      "colors": 8,
+      "digest": "4a4c5a45ed3c9eda0c48ba45a793cdeaf2491261051fe239388a397a48f784b6"
+    },
+    {
+      "id": 48,
+      "band": "B5",
+      "seed": 2501479862,
+      "vehicleCount": 42,
+      "colors": 8,
+      "digest": "692d989d96ad9c15e643b4bf2c2efd6ae3f0bb46327369fa0b0f2228c8ba3d1b"
+    },
+    {
+      "id": 49,
+      "band": "B5",
+      "seed": 1883430226,
+      "vehicleCount": 43,
+      "colors": 8,
+      "digest": "90cc1a28828702c5a7813651198976c930e661aa71cca6d95a6d157bb30da116"
+    },
+    {
+      "id": 50,
+      "band": "B5",
+      "seed": 240949188,
+      "vehicleCount": 43,
+      "colors": 8,
+      "digest": "678910df5ec2c70665417637a2fe216cefeeb80d8b361ab429e7bf9eb509be11"
+    }
+  ]
+}
