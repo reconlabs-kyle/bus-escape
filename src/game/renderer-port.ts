@@ -44,6 +44,17 @@ export interface RendererPort {
   bumpVehicle(vehicleId: number): void;
 
   // --- Passenger visuals -----------------------------------------------
+  /**
+   * Creates passenger `passengerId`'s avatar with `color` — must be called
+   * once before the first setPassengerTransform for that id (the render
+   * layer's people pool needs a color to pick/allocate an instance slot,
+   * see render/people.ts's PeopleRenderer.spawn). Calling it again for an
+   * already-spawned id is a no-op-safe re-spawn (idempotent from the
+   * caller's perspective). game/bridge.ts calls this exactly once per
+   * passenger, at 'passengerBoarded' (which carries `color` directly) or
+   * during reconcile().
+   */
+  spawnPassenger(passengerId: number, color: ColorId): void;
   setPassengerTransform(passengerId: number, pos: WorldPoint, rotationY: number): void;
   removePassenger(passengerId: number): void;
 

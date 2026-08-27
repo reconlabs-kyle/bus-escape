@@ -19,6 +19,7 @@ export type RendererCall =
   | { method: 'setVehicleColor'; vehicleId: number; color: ColorId }
   | { method: 'removeVehicle'; vehicleId: number }
   | { method: 'bumpVehicle'; vehicleId: number }
+  | { method: 'spawnPassenger'; passengerId: number; color: ColorId }
   | { method: 'setPassengerTransform'; passengerId: number; pos: WorldPoint; rotationY: number }
   | { method: 'removePassenger'; passengerId: number }
   | { method: 'setSlotLocked'; index: number; locked: boolean }
@@ -84,6 +85,9 @@ export function createNullRenderer(): NullRenderer {
     },
     bumpVehicle(vehicleId) {
       calls.push({ method: 'bumpVehicle', vehicleId });
+    },
+    spawnPassenger(passengerId, color) {
+      calls.push({ method: 'spawnPassenger', passengerId, color });
     },
     setPassengerTransform(passengerId, pos, rotationY) {
       calls.push({ method: 'setPassengerTransform', passengerId, pos: { ...pos }, rotationY });

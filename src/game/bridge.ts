@@ -200,6 +200,7 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
       case 'passengerBoarded': {
         queueMirror.shift();
         renderer.setQueueDisplay(queueMirror.slice(0, VISIBLE_QUEUE));
+        renderer.spawnPassenger(event.passengerId, event.color);
         const def = vehicleDefs.get(event.vehicleId);
         const slotPos = slotWorld(event.slot, g);
         const seat = def ? seatWorldOffset(def.kind, event.seatIndex) : { x: 0, z: 0 };
@@ -334,6 +335,7 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
       case 'passengerBoarded': {
         queueMirror.shift();
         renderer.setQueueDisplay(queueMirror.slice(0, VISIBLE_QUEUE));
+        renderer.spawnPassenger(event.passengerId, event.color);
 
         const def = vehicleDefs.get(event.vehicleId);
         const slotPos = slotWorld(event.slot, g);
@@ -392,6 +394,7 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
       const vehicle = byId.get(p.vehicleId);
       const slotPos = slotWorld(p.slot, g);
       const seat = vehicle ? seatWorldOffset(vehicle.kind, p.seatIndex) : { x: 0, z: 0 };
+      renderer.spawnPassenger(p.id, p.color);
       renderer.setPassengerTransform(p.id, { x: slotPos.x + seat.x, y: 0, z: slotPos.z + seat.z }, 0);
     }
     queueMirror = snapshot.queue.slice();
