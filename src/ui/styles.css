@@ -65,6 +65,13 @@
   padding-left: var(--safe-left);
   padding-right: var(--safe-right);
   box-sizing: border-box;
+  /* The shell root itself must pass taps through to the WebGL canvas —
+   * without this, any tap that lands on shell background (everything the
+   * .hud-zone children don't cover, i.e. most of the lot) is swallowed
+   * before canvas 'pointerdown' ever fires, and bus picking is dead on
+   * every browser. Interactive descendants re-enable pointer-events:auto
+   * on their own containers, exactly like .hud-zone below. */
+  pointer-events: none;
 }
 
 /* Every zone is sized purely from the injected --zone-* custom properties

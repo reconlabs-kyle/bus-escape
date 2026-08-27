@@ -52,9 +52,12 @@
         height: 100%;
         pointer-events: none;
       }
-      #ui-root > * {
-        pointer-events: auto;
-      }
+      /* Do NOT re-enable pointer-events wholesale on #ui-root children: the
+       * old `#ui-root > * { pointer-events: auto }` scaffolding rule out-
+       * specifies .hud-shell's pass-through (ID beats class) and swallows
+       * every canvas tap — buses become untappable in every browser while
+       * DOM buttons keep working. Interactive elements opt back in
+       * individually in src/ui/styles.css. */
     </style>
   </head>
   <body>
