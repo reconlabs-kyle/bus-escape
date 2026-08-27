@@ -137,12 +137,20 @@ describe('M3-T2 bridge (자동 검사)', () => {
     bridge.clear();
     expect(bridge.epoch).toBe(epochAfterLoad + 1);
     expect(bridge.isBusy(firstTap)).toBe(false);
-    expect(renderer.calls.length).toBe(callCountBeforeClear); // clear() itself makes no renderer calls
+    // clear() without a reconcile snapshot makes exactly one renderer call —
+    // setQueueDisplay, so the queue plaza doesn't sit blank until the next
+    // queue-mutating event (Phase 4 review M4 fix). No OTHER renderer call
+    // should appear, and specifically no stale vehicle-transform calls from
+    // the just-killed timeline should leak through.
+    const callsAfterClear = renderer.calls.slice(callCountBeforeClear);
+    expect(callsAfterClear).toHaveLength(1);
+    expect(callsAfterClear[0]?.method).toBe('setQueueDisplay');
+    const callCountAfterClear = renderer.calls.length;
 
     // Advance well past the killed timeline's would-be completion — no
     // further calls should leak through the epoch guard.
     bridge.advance(TIMINGS.exitDriveMax + TIMINGS.parkSnap + 1);
-    expect(renderer.calls.length).toBe(callCountBeforeClear);
+    expect(renderer.calls.length).toBe(callCountAfterClear);
   });
 
   it('loadLevel() also bumps epoch and resets bookkeeping', () => {
@@ -154,12 +162,22 @@ describe('M3-T2 bridge (자동 검사)', () => {
     expect(bridge.epoch).toBe(epochA + 1);
   });
 
-  it('reconcile() is never invoked on the normal event-driven path through a full win', () => {
+  it('reconcile() is never invoked on the normal event-driven path through a full win — and the spy genuinely observes internal calls (not vacuously passing)', () => {
     const { level, taps } = makeLevel(108);
     bridge.loadLevel(level);
     const reconcileSpy = vi.spyOn(bridge, 'reconcile');
 
+    // Self-verification first: doClear()'s internal reconcile fallback path
+    // (clear(snapshot)) routes through this SAME `bridge.reconcile` object
+    // reference rather than calling a private closure function directly —
+    // this proves the spy CAN observe an internal call, so the "not called"
+    // assertion below is a real, falsifiable claim rather than one that
+    // trivially passes because nothing could ever trip the spy either way.
     const sim = new Sim(level, { onEvent: (e) => bridge.handle(e) });
+    bridge.clear(sim.snapshot());
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+    reconcileSpy.mockClear();
+
     for (const vehicleId of taps) {
       sim.tap(vehicleId);
       sim.settle();
@@ -213,5 +231,72 @@ describe('M3-T2 bridge (자동 검사)', () => {
 
     const parkedCalls = immediateRenderer.calls.filter((c) => c.method === 'setVehicleParked' && c.parked === true);
     expect(parkedCalls.length).toBe(taps.length);
+  });
+
+  it('C1 regression: queue-exit stagger stays bounded even when far more passengers board than can visually drain between taps', () => {
+    // A larger generated level (many vehicles/passengers) tapped completely
+    // back-to-back with ZERO advance() calls in between — the worst case
+    // that produced the pre-fix bug: a real curated level with 206 total
+    // passengers piled its ENTIRE boarding queue onto one persistent
+    // timeline, scheduling positions up to 51.5s deep (206 x
+    // TIMINGS.queueExitStagger) for content that should visually resolve in
+    // a few seconds, so onSettled('win') never fired within any reasonable
+    // wait.
+    const generated = generateLevel(smallGeneratorParams({ id: 111, seed: 111, w: 10, h: 10, vehicleCount: 20, colors: 4 }));
+    if (!generated) throw new Error('bridge.test: failed to generate a large level for the C1 regression check');
+    const { level, taps } = generated;
+    bridge.loadLevel(level);
+    const sim = new Sim(level, { onEvent: (e) => bridge.handle(e) });
+
+    expect(level.queue.length).toBeGreaterThan(20); // sanity — needs a real backlog to be meaningful
+
+    let fired = false;
+    bridge.onSettled((kind) => {
+      if (kind === 'win') fired = true;
+    });
+
+    for (const vehicleId of taps) {
+      sim.tap(vehicleId);
+      sim.settle();
+    }
+    expect(sim.status).toBe('won');
+    expect(fired).toBe(false); // tracks still animating
+
+    // Bounded regardless of total passenger count (the per-resource
+    // vehicle:{id}/slot:{i} chains cap out around exitDriveMax + parkSnap +
+    // fullDeparture ~= 2.3s, and the queue backlog is capped by
+    // QUEUE_MAX_LOOKAHEAD_SECONDS + one walk duration ~= 1.25s, both
+    // independent of how many passengers there are) — a generous fixed
+    // margin, not a value that scales with level.queue.length.
+    bridge.advance(6);
+    expect(fired).toBe(true);
+  });
+
+  it('C3 regression: a fully-departed vehicle removes its riders\' avatars (no ghost passengers left behind)', () => {
+    const { level, taps } = makeLevel(112);
+    bridge.loadLevel(level);
+    const sim = new Sim(level, { onEvent: (e) => bridge.handle(e) });
+
+    for (const vehicleId of taps) {
+      sim.tap(vehicleId);
+      sim.settle();
+    }
+    expect(sim.status).toBe('won');
+    bridge.advance(10); // drain every track, including any vehicle departures
+
+    const finalSnapshot = sim.snapshot();
+    const departedVehicleIds = new Set(finalSnapshot.vehicles.filter((v) => v.zone === 'departed').map((v) => v.id));
+    expect(departedVehicleIds.size).toBeGreaterThan(0); // sanity — needs at least one full departure to be meaningful
+
+    const passengersOfDeparted = finalSnapshot.passengers.filter((p) => departedVehicleIds.has(p.vehicleId)).map((p) => p.id);
+    expect(passengersOfDeparted.length).toBeGreaterThan(0);
+    const removedIds = new Set(
+      renderer.calls
+        .filter((c) => c.method === 'removePassenger')
+        .map((c) => (c as { method: 'removePassenger'; passengerId: number }).passengerId),
+    );
+    for (const pid of passengersOfDeparted) {
+      expect(removedIds.has(pid)).toBe(true);
+    }
   });
 });

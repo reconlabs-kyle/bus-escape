@@ -12,7 +12,6 @@
 // is the browser-only RendererPort wrapper main.ts uses, owning the actual
 // WebGLRenderer, render loop, and pointer-event wiring.
 
-import gsap from 'gsap';
 import * as THREE from 'three';
 import type { ColorId, Dir, LevelData, VehicleDef, VehicleKind } from '../core/types';
 import { CAPACITY, LENGTH, TOTAL_SLOTS } from '../core/rules';
@@ -24,7 +23,6 @@ import { PeopleRenderer } from '../render/people';
 import { EffectsSystem } from '../render/effects';
 import { lotGridToWorld, slotWorld, spawnerWorld, type GridSpec, type WorldPoint } from '../render/layout';
 import { dirHeading, vehicleCenterWorld } from './routing';
-import { TIMINGS } from './timings';
 import type { RendererPort } from './renderer-port';
 
 /** Queue-plaza display avatars use a disjoint id range from real
@@ -264,20 +262,16 @@ export function createSceneRenderer(canvas: HTMLCanvasElement): RendererPort {
       lastTransform.delete(vehicleId);
     },
 
-    bumpVehicle(vehicleId: number): void {
-      const scene = requireLevel();
-      const vm = scene.vehicleMeshes.get(vehicleId);
-      const def = scene.vehicleDefs.get(vehicleId);
-      if (!vm || !def) return;
-      const forward = new THREE.Vector3(0, 0, 1).applyEuler(vm.group.rotation);
-      const distance = LENGTH[def.kind] * TIMINGS.tapBumpForwardRatio;
-      const origin = vm.group.position.clone();
-      const target = origin.clone().addScaledVector(forward, distance);
-      const leg = TIMINGS.tapBumpDuration / 2;
-      gsap
-        .timeline()
-        .to(vm.group.position, { x: target.x, y: target.y, z: target.z, duration: leg, ease: 'power1.out' })
-        .to(vm.group.position, { x: origin.x, y: origin.y, z: origin.z, duration: leg, ease: 'power1.in' });
+    bumpVehicle(): void {
+      // The actual forward-nudge-and-return position tween is owned by
+      // game/anim.ts's appendBump, driven on bridge.ts's own tracked,
+      // epoch-guarded timeline via setVehicleTransform calls (Phase 4
+      // review GSAP hygiene fix) — an untracked timeline created HERE would
+      // keep animating this vehicle after bridge.clear() kills its tracked
+      // timelines, since bridge has no handle to reach into and kill it.
+      // This hook stays in the RendererPort contract as a cosmetic
+      // extension point (e.g. a future screen-shake/flash layered on top of
+      // the position tween), currently a no-op.
     },
 
     spawnPassenger(passengerId: number, color: ColorId): void {

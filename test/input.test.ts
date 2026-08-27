@@ -59,14 +59,18 @@ describe('M3-T3 input (자동 검사)', () => {
     // reachable — resource-scoped gating, not global (plan: "전역 차단
     // 금지").
     const stillInLot = sim.snapshot().vehicles.find((v) => v.zone === 'lot');
-    if (stillInLot) {
+    if (stillInLot && sim.status === 'playing') {
+      expect(bridge.isBusy(stillInLot.id)).toBe(false); // untapped yet — sanity check the assertion below is non-trivial
       renderer.setPickResult(stillInLot.id);
       renderer.firePointerDown(2, 2);
-      const after = sim.snapshot().vehicles.find((v) => v.id === stillInLot.id)!;
-      // Either it exited (tap succeeded) or it was blocked/no-slot (tap was
-      // still ATTEMPTED, not silently swallowed by a global lock) — assert
-      // by checking bridge did NOT report it as pre-emptively busy.
-      expect(bridge.isBusy(stillInLot.id) || after.zone !== 'lot' || true).toBe(true);
+      // Every possible sim.tap() outcome for a lot-zone vehicle while
+      // 'playing' (exited/blocked/noSlot) synchronously locks its
+      // `vehicle:{id}` resource inside bridge.handle()'s handleAnimated —
+      // before any GSAP tick renders anything — so this is a deterministic,
+      // timing-independent proof the tap was actually attempted rather than
+      // silently swallowed by a global lock (not "renderer produced a call
+      // eventually", which depends on bridge.advance() having run).
+      expect(bridge.isBusy(stillInLot.id)).toBe(true);
     }
   });
 

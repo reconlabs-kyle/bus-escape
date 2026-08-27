@@ -12,7 +12,11 @@
 // vehicleExited->vehicleParked pair is the one case that appends across two
 // separate handle() calls (sim emits them back-to-back synchronously from
 // tap(), see sim.ts), tracked via `pendingVehicleTimeline` so the second
-// call extends rather than re-locks the same timeline.
+// call extends rather than re-locks the same timeline. Every onComplete also
+// removes its own timeline from `activeTimelines` (Phase 4 review C1/GSAP
+// hygiene fix) — without this the set only ever grows for the life of the
+// bridge instance, a real memory leak and wasted work in doClear()'s kill
+// loop once a session has produced thousands of completed timelines.
 //
 // Staleness (§5 R5(b), ADR-2 follow-ups): `clear()` kills every tracked
 // timeline AND increments `epoch`. Every timeline's renderer calls are also
@@ -22,7 +26,35 @@
 // explicit epoch-not-seq design) is a silent no-op rather than a stale
 // visual update. `reconcile()` is the R5(c) fallback only — the normal path
 // is entirely event-driven (queueChanged/vehicleRecolored/vehicleRemoved/
-// slotsUnlocked), never re-deriving from snapshot().
+// slotsUnlocked), never re-deriving from snapshot(). Every INTERNAL call to
+// the reconcile implementation routes through the same `api.reconcile(...)`
+// reference this module returns (rather than calling the private
+// `doReconcile` function directly) specifically so a spy installed on the
+// returned object (`vi.spyOn(bridge, 'reconcile')`) can observe it — see
+// test/bridge.test.ts's "reconcile is never invoked on the normal path"
+// test, which would otherwise be unfalsifiable (a closure-internal call
+// bypasses any spy on the object property entirely).
+//
+// Queue-exit stagger bound (Phase 4 review C1, real bug found via a
+// repro script driving a 206-passenger curated level at a 100ms tap pace):
+// naively positioning each passenger's walk at
+// `queueExitCounter * TIMINGS.queueExitStagger` on ONE persistent
+// queue-resource timeline is unbounded in the total passenger count for the
+// whole level, not just within one boarding cascade — for a level whose taps
+// arrive faster than the queue timeline can drain (any level with more than
+// a handful of passengers boarding close together), that single shared
+// timeline never completes between taps, so the position keeps compounding
+// across the ENTIRE session (206 passengers x 0.25s = 51.5s of scheduled
+// content for ~4s of real tapping). Since `unlock('queue')` and
+// notifySettled's win/stuck promotion only fire once that timeline's
+// onComplete runs, this meant confetti/onSettled effectively never played
+// for any level with a non-trivial queue. Fixed by capping how far ahead of
+// the timeline's OWN current playhead (`tl.time()`) a new passenger's start
+// position may be scheduled (`QUEUE_MAX_LOOKAHEAD_SECONDS`) — under normal
+// pacing this never engages (the ideal stagger position stays within the
+// window), but under a heavy backlog it degrades gracefully to overlapping
+// starts near "now" instead of perpetually deferring further into the
+// future, bounding the whole queue timeline's total duration.
 
 import gsap from 'gsap';
 import type { ColorId, LevelData, SimState, VehicleDef, VehicleRuntime } from '../core/types';
@@ -79,18 +111,39 @@ function seatWorldOffset(kind: VehicleDef['kind'], seatIndex: number): SeatOffse
 
 const FASTFORWARD_STEP_SECONDS = 1 / 60;
 
+/** Cap on how far ahead of the queue timeline's own current playhead a
+ * newly-appended passenger walk may be scheduled — see module header's C1
+ * note. Generous enough to preserve the intended local stagger feel for a
+ * normal-sized boarding cascade (queueExitStagger is 0.25s, so ~8 passengers
+ * fit before this ever engages) while bounding the worst case. */
+const QUEUE_MAX_LOOKAHEAD_SECONDS = 1.0;
+
 export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
   let epochValue = 0;
   let grid: GridSpec | undefined;
   let currentLevel: LevelData | undefined;
   let vehicleDefs = new Map<number, VehicleDef>();
   let queueMirror: ColorId[] = [];
-  let queueExitCounter = 0;
 
   const busy = new Map<string, number>();
   const activeTimelines = new Set<gsap.core.Timeline>();
   const pendingVehicleTimeline = new Map<number, gsap.core.Timeline>();
   let queueTimeline: gsap.core.Timeline | undefined;
+  /** Ideal next queue-exit position, grown by TIMINGS.queueExitStagger per
+   * append and clamped against the timeline's live playhead — see C1 note.
+   * Reset to 0 whenever `queueTimeline` is (re)created. */
+  let queueNextPosition = 0;
+  /** vehicleId -> passenger ids currently seated in it, so 'vehicleDeparted'
+   * can remove their avatars (Phase 4 review C3) — PassengerState entries
+   * persist forever in Sim's own snapshot (sim.ts never prunes them), so
+   * this is the only place that knows "this vehicle, and everyone riding it,
+   * just left the scene." */
+  const seatedByVehicle = new Map<number, number[]>();
+  /** Every passenger id this bridge has ever told the renderer to spawn —
+   * used by doReconcile's diff to remove stale avatars (ghost-avatar
+   * prevention after restart, Phase 4 review C3) without needing the
+   * renderer to expose its own passenger roster. */
+  let knownPassengerIds = new Set<number>();
   let pendingSettleFns: Array<() => void> = [];
   const settledListeners = new Set<(kind: 'win' | 'stuck') => void>();
   // Baseline off gsap.globalTimeline.time() (the shared, process-wide global
@@ -130,6 +183,10 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
     activeTimelines.add(tl);
   }
 
+  function untrackTimeline(tl: gsap.core.Timeline): void {
+    activeTimelines.delete(tl);
+  }
+
   /** Renderer proxy that no-ops every call once `epoch` has moved past
    * `capturedEpoch` — see module header's staleness note. */
   function guardedRenderer(capturedEpoch: number): RendererPort {
@@ -159,6 +216,13 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
     else pendingSettleFns.push(fire);
   }
 
+  function trackSeated(vehicleId: number, passengerId: number): void {
+    const list = seatedByVehicle.get(vehicleId);
+    if (list) list.push(passengerId);
+    else seatedByVehicle.set(vehicleId, [passengerId]);
+    knownPassengerIds.add(passengerId);
+  }
+
   // -------------------------------------------------------------------
   // Immediate-mode handling — direct end-state application, no GSAP at all
   // (isBusy() always false; used by AC#1's 50-level headless batch replay,
@@ -181,9 +245,18 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
       case 'vehicleBumped':
         renderer.bumpVehicle(event.vehicleId);
         break;
-      case 'vehicleDeparted':
+      case 'vehicleDeparted': {
         renderer.removeVehicle(event.vehicleId);
+        const passengers = seatedByVehicle.get(event.vehicleId);
+        if (passengers) {
+          for (const pid of passengers) {
+            renderer.removePassenger(pid);
+            knownPassengerIds.delete(pid);
+          }
+          seatedByVehicle.delete(event.vehicleId);
+        }
         break;
+      }
       case 'vehicleRemoved':
         renderer.removeVehicle(event.vehicleId);
         break;
@@ -201,6 +274,7 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
         queueMirror.shift();
         renderer.setQueueDisplay(queueMirror.slice(0, VISIBLE_QUEUE));
         renderer.spawnPassenger(event.passengerId, event.color);
+        trackSeated(event.vehicleId, event.passengerId);
         const def = vehicleDefs.get(event.vehicleId);
         const slotPos = slotWorld(event.slot, g);
         const seat = def ? seatWorldOffset(def.kind, event.seatIndex) : { x: 0, z: 0 };
@@ -242,6 +316,7 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
         const capturedEpoch = epochValue;
         const tl = gsap.timeline({
           onComplete: () => {
+            untrackTimeline(tl);
             if (capturedEpoch !== epochValue) return;
             unlock(vehicleKey);
             unlock(slotKey);
@@ -261,17 +336,29 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
         break;
       }
       case 'vehicleBumped': {
+        const def = vehicleDefs.get(event.vehicleId);
         const vehicleKey = `vehicle:${event.vehicleId}`;
         lock(vehicleKey);
         const capturedEpoch = epochValue;
         const tl = gsap.timeline({
           onComplete: () => {
+            untrackTimeline(tl);
             if (capturedEpoch !== epochValue) return;
             unlock(vehicleKey);
           },
         });
         trackTimeline(tl);
-        appendBump(tl, guardedRenderer(capturedEpoch), event.vehicleId);
+        const rp = guardedRenderer(capturedEpoch);
+        if (def) {
+          const restPos = vehicleCenterWorld(def.anchor, def.dir, LENGTH[def.kind], g);
+          const heading = dirHeading(def.dir);
+          const forwardDistance = LENGTH[def.kind] * TIMINGS.tapBumpForwardRatio;
+          appendBump(tl, rp, event.vehicleId, restPos, heading, forwardDistance);
+        } else {
+          // Defensive fallback if the def is somehow missing — still hold
+          // the lock for the documented duration and fire the cosmetic hook.
+          tl.to({}, { duration: TIMINGS.tapBumpDuration, onStart: () => rp.bumpVehicle(event.vehicleId) });
+        }
         break;
       }
       case 'vehicleDeparted': {
@@ -281,15 +368,27 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
         lock(vehicleKey);
         lock(slotKey);
         const capturedEpoch = epochValue;
+        const rp = guardedRenderer(capturedEpoch);
         const tl = gsap.timeline({
           onComplete: () => {
+            untrackTimeline(tl);
             if (capturedEpoch !== epochValue) return;
             unlock(vehicleKey);
             unlock(slotKey);
           },
         });
         trackTimeline(tl);
-        appendDeparture(tl, guardedRenderer(capturedEpoch), event.vehicleId, slotPos);
+        appendDeparture(tl, rp, event.vehicleId, slotPos);
+        const passengers = seatedByVehicle.get(event.vehicleId);
+        if (passengers) {
+          tl.call(() => {
+            for (const pid of passengers) {
+              rp.removePassenger(pid);
+              knownPassengerIds.delete(pid);
+            }
+          });
+          seatedByVehicle.delete(event.vehicleId);
+        }
         break;
       }
       case 'vehicleRemoved': {
@@ -301,6 +400,7 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
         const capturedEpoch = epochValue;
         const tl = gsap.timeline({
           onComplete: () => {
+            untrackTimeline(tl);
             if (capturedEpoch !== epochValue) return;
             unlock(vehicleKey);
             unlock('global');
@@ -317,6 +417,7 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
         const rp = guardedRenderer(capturedEpoch);
         const tl = gsap.timeline({
           onComplete: () => {
+            untrackTimeline(tl);
             if (capturedEpoch !== epochValue) return;
             unlock(vehicleKey);
           },
@@ -336,14 +437,13 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
         queueMirror.shift();
         renderer.setQueueDisplay(queueMirror.slice(0, VISIBLE_QUEUE));
         renderer.spawnPassenger(event.passengerId, event.color);
+        trackSeated(event.vehicleId, event.passengerId);
 
         const def = vehicleDefs.get(event.vehicleId);
         const slotPos = slotWorld(event.slot, g);
         const seat = def ? seatWorldOffset(def.kind, event.seatIndex) : { x: 0, z: 0 };
         const seatPos: WorldPoint = { x: slotPos.x + seat.x, y: 0, z: slotPos.z + seat.z };
         const fromPos = spawnerWorld(g);
-        const startOffset = queueExitCounter * TIMINGS.queueExitStagger;
-        queueExitCounter++;
 
         const capturedEpoch = epochValue;
         let tl = queueTimeline;
@@ -351,15 +451,22 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
           lock('queue');
           tl = gsap.timeline({
             onComplete: () => {
+              untrackTimeline(tl!);
               if (capturedEpoch !== epochValue) return;
               unlock('queue');
               queueTimeline = undefined;
-              queueExitCounter = 0;
             },
           });
           trackTimeline(tl);
           queueTimeline = tl;
+          queueNextPosition = 0;
         }
+        // C1 fix — clamp the ideal ever-growing stagger position to a
+        // bounded lookahead ahead of the timeline's own live playhead (see
+        // module header). Never schedule in the past either.
+        const playhead = tl.time();
+        const startOffset = Math.max(playhead, Math.min(queueNextPosition, playhead + QUEUE_MAX_LOOKAHEAD_SECONDS));
+        queueNextPosition = startOffset + TIMINGS.queueExitStagger;
         appendPassengerWalk(tl, guardedRenderer(capturedEpoch), event.passengerId, fromPos, seatPos, startOffset);
         break;
       }
@@ -390,13 +497,34 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
       renderer.setVehicleColor(v.id, v.color);
     }
     for (let i = 0; i < TOTAL_SLOTS; i++) renderer.setSlotLocked(i, i >= snapshot.unlockedSlots);
+
+    // Only passengers whose vehicle is STILL parked ('slot' zone) are
+    // visually present — sim.ts's PassengerState entries persist forever
+    // once boarded (never pruned on departure), so a departed vehicle's
+    // former riders would otherwise get re-spawned/repositioned at a slot
+    // that may now hold an entirely different vehicle (Phase 4 review C3).
+    const newIds = new Set<number>();
+    seatedByVehicle.clear();
     for (const p of snapshot.passengers) {
       const vehicle = byId.get(p.vehicleId);
+      if (!vehicle || vehicle.zone !== 'slot') continue;
       const slotPos = slotWorld(p.slot, g);
-      const seat = vehicle ? seatWorldOffset(vehicle.kind, p.seatIndex) : { x: 0, z: 0 };
+      const seat = seatWorldOffset(vehicle.kind, p.seatIndex);
       renderer.spawnPassenger(p.id, p.color);
       renderer.setPassengerTransform(p.id, { x: slotPos.x + seat.x, y: 0, z: slotPos.z + seat.z }, 0);
+      newIds.add(p.id);
+      const list = seatedByVehicle.get(p.vehicleId);
+      if (list) list.push(p.id);
+      else seatedByVehicle.set(p.vehicleId, [p.id]);
     }
+    // Ghost-avatar prevention: anything previously known but absent from the
+    // reconciled set (departed-vehicle riders, or everyone at all on a fresh
+    // restart) gets explicitly removed.
+    for (const id of knownPassengerIds) {
+      if (!newIds.has(id)) renderer.removePassenger(id);
+    }
+    knownPassengerIds = newIds;
+
     queueMirror = snapshot.queue.slice();
     renderer.setQueueDisplay(queueMirror.slice(0, VISIBLE_QUEUE));
   }
@@ -406,15 +534,31 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
     activeTimelines.clear();
     pendingVehicleTimeline.clear();
     queueTimeline = undefined;
+    queueNextPosition = 0;
     busy.clear();
     pendingSettleFns = [];
-    queueExitCounter = 0;
     queueMirror = currentLevel?.queue.slice() ?? [];
     epochValue++;
-    if (reconcileSnapshot) doReconcile(reconcileSnapshot);
+    if (reconcileSnapshot) {
+      // Routed through the public api.reconcile(...) reference (not the
+      // private doReconcile function directly) so a spy on the returned
+      // object observes this call too — see module header.
+      api.reconcile(reconcileSnapshot);
+    } else {
+      // No snapshot to reconcile against (fresh loadLevel) — the renderer's
+      // own loadLevel()/clearLevel() already rebuilt the scene from
+      // scratch, so no stale passenger tracking survives to be relevant.
+      seatedByVehicle.clear();
+      knownPassengerIds = new Set();
+      renderer.setQueueDisplay(queueMirror.slice(0, VISIBLE_QUEUE));
+    }
   }
 
-  return {
+  // Forward-declared so doClear (defined above, but only ever CALLED after
+  // this module finishes initializing) can route through the same object
+  // reference this function returns to the caller — see module header's
+  // reconcile-routing note.
+  const api: Bridge = {
     get epoch() {
       return epochValue;
     },
@@ -461,4 +605,6 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
       return () => settledListeners.delete(cb);
     },
   };
+
+  return api;
 }

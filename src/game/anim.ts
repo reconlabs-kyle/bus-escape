@@ -53,17 +53,40 @@ export function appendParkSnap(tl: gsap.core.Timeline, renderer: RendererPort, v
   );
 }
 
-/** Blocked/no-slot tap feedback: renderer.bumpVehicle does the actual visual
- * (forward-nudge-and-return, spec T5 line 163) — this just fires it and
- * holds the resource lock for its documented duration. */
-export function appendBump(tl: gsap.core.Timeline, renderer: RendererPort, vehicleId: number): void {
-  tl.to(
-    {},
-    {
-      duration: TIMINGS.tapBumpDuration,
-      onStart: () => renderer.bumpVehicle(vehicleId),
+/**
+ * Blocked/no-slot tap feedback (spec T5 line 163: forward-nudge-and-return).
+ * Owns the FULL position tween itself (setVehicleTransform, triangle-wave
+ * forward-then-back) rather than delegating to renderer.bumpVehicle's own
+ * timeline — bumpVehicle is still fired once at the start as a cosmetic hook
+ * for the renderer to layer extra flourish onto, but the actual motion runs
+ * on the CALLER's timeline so it's tracked/epoch-guarded/killable by bridge
+ * like every other animation (a renderer-owned untracked timeline here would
+ * keep animating a vehicle after bridge.clear(), see plan §5 R5 staleness).
+ */
+export function appendBump(
+  tl: gsap.core.Timeline,
+  renderer: RendererPort,
+  vehicleId: number,
+  restPos: WorldPoint,
+  headingRad: number,
+  forwardDistance: number,
+): void {
+  const dx = Math.sin(headingRad) * forwardDistance;
+  const dz = Math.cos(headingRad) * forwardDistance;
+  const proxy = { t: 0 };
+  tl.to(proxy, {
+    t: 1,
+    duration: TIMINGS.tapBumpDuration,
+    ease: 'power1.inOut',
+    onStart: () => renderer.bumpVehicle(vehicleId),
+    onUpdate: () => {
+      // Triangle wave: forward across the first half, back across the
+      // second — peaks at t=0.5 (full forwardRatio offset), returns to 0.
+      const k = proxy.t <= 0.5 ? proxy.t * 2 : (1 - proxy.t) * 2;
+      renderer.setVehicleTransform(vehicleId, { x: restPos.x + dx * k, y: restPos.y, z: restPos.z + dz * k }, headingRad);
     },
-  );
+    onComplete: () => renderer.setVehicleTransform(vehicleId, restPos, headingRad),
+  });
 }
 
 /** Full-vehicle departure: smoke trail at the slot, then removeVehicle once
