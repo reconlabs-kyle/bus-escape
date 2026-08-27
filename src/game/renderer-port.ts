@@ -142,6 +142,18 @@ export interface AppApi {
   loadLevel(id: number): void;
   restart(): void;
   nextLevel(): void;
+  /**
+   * Registers `level` into this app's known catalog (if not already
+   * present) and loads it — additive (Wave 4, endless mode M5-T2
+   * integration). `CreateAppOptions.levels` is fixed at construction, but
+   * endless levels (src/levels/endless.ts, id > 50) are generated ONE AT A
+   * TIME on demand, asynchronously (via `generateEndlessLevelAsync`, which
+   * main.ts is expected to call and await before invoking this), so there
+   * is no way to hand them to createApp up front. Once registered here, a
+   * later `nextLevel()` call can find it in the normal sorted-id sequence
+   * exactly like a curated level.
+   */
+  loadGeneratedLevel(level: LevelData): void;
   /** Underlying Sim for the current level — UI (HUD, boosters, slots) reads
    * booster/slot availability from here rather than re-deriving rules. */
   readonly sim: SimApi;

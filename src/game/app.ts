@@ -250,6 +250,20 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
 
   function bindSim(level: LevelData): SimApi {
     return new Sim(level, {
+      // Explicit rather than omitted: Sim's own default (opts.seed ??
+      // hashLevelSeed(level.id)) only coincidentally matches a curated
+      // level's actual generation seed (curated generation always seeds
+      // with hashLevelSeed(id)). It does NOT match every endless-mode
+      // level (src/levels/endless.ts) — a level that needed a seed retry
+      // carries hashLevelSeed(id) + attempt, and a substituted-curated
+      // fallback carries its SOURCE level's original seed entirely.
+      // endless.ts's own module header documents this exact requirement
+      // ("callers MUST construct new Sim(level, { seed: level.seed, ... })
+      // explicitly for any endless-mode level"). `level.seed` is
+      // `undefined` for LevelData that never set one, which safely falls
+      // through to Sim's usual hashLevelSeed(level.id) default — this is
+      // strictly more correct than omitting the option, never less.
+      seed: level.seed,
       // Seeds the level's ACTIVE slot count from the player's
       // permanently-purchased unlockedSlots (economy) rather than the
       // level's bare freeSlots default — otherwise a slot unlock bought on
@@ -296,10 +310,22 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
     if (nextId !== undefined) loadLevel(nextId);
   }
 
+  function loadGeneratedLevel(level: LevelData): void {
+    if (!byId.has(level.id)) {
+      byId.set(level.id, level);
+      sortedIds.push(level.id);
+      sortedIds.sort((a, b) => a - b);
+    } else {
+      byId.set(level.id, level); // re-registering an id — last write wins
+    }
+    loadLevel(level.id);
+  }
+
   return {
     loadLevel,
     restart,
     nextLevel,
+    loadGeneratedLevel,
     get sim(): SimApi {
       if (!sim) throw new Error('app: no level loaded yet — call loadLevel(id) first');
       return sim;

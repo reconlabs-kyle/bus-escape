@@ -1,34 +1,31 @@
-// Boot entry point (plan §4 M3-T5). Wires the real (three.js-backed)
-// RendererPort into the game orchestrator. Per the W1-T1 contract
-// (src/game/renderer-port.ts), this file always injects bridge: 'animated'
-// — the other BridgeMode values ('fastForward', 'immediate') exist only for
-// headless tests and gates.
+// Boot entry point (plan §4 M3-T5, final assembly Wave 4 M4). Wires the
+// real (three.js-backed) RendererPort into the game orchestrator alongside
+// the full economy + UI stack: HUD, booster bar, locked-slot strip, and
+// meta modals. Per the W1-T1 contract (src/game/renderer-port.ts), this
+// file always injects bridge: 'animated' — the other BridgeMode values
+// ('fastForward', 'immediate') exist only for headless tests and gates.
 //
-// Level supply: reads src/levels/levels.json directly + validates with
-// src/levels/schema.ts's isCuratedLevelRecord, both genuinely browser-safe
-// (no node builtins) — DELIBERATELY NOT src/levels/index.ts's `levelCatalog`
-// despite that being the interface this file was told to depend on
-// (levelCatalog is real and correct at the type level, and IS what a fixed
-// version of that module should expose). `vite build` currently fails hard
-// on it: index.ts imports `node:fs`/`node:url` unconditionally at module top
-// level for its OTHER (node-only) loading path, and Vite's browser
-// externalization shim doesn't export `fileURLToPath` from the stub it
-// substitutes for `node:url` — "fileURLToPath is not exported by
-// __vite-browser-external" — which fails the whole bundle the instant
-// anything (even a dynamic import, since ES module bytecode is bound
-// eagerly regardless of static/dynamic call site) reaches that module. This
-// is a real defect in a file outside this lane's scope (src/levels/**) —
-// flagged to the team, not fixed here. Falls back to a single
-// freshly-generated L1-band level if the JSON is missing/invalid so the app
-// still boots rather than showing a blank screen. Wrapped in an async IIFE
-// rather than top-level await — vite.config.ts's build.target 'es2020'
-// predates that syntax.
+// Level supply: src/levels/index.ts's `levelCatalog` (a static
+// `import rawLevelsJson from './levels.json'`, resolved by Vite) — the
+// genuinely browser-safe loader Lane E split out of what used to be one
+// file with an unconditional top-level `node:fs` import (that landmine is
+// what forced an earlier version of this file to route around index.ts
+// entirely with its own duplicate JSON import; that workaround is gone now
+// that the split has landed).
 
+import './ui/styles.css';
 import { injectLayoutVars } from './render/layout';
 import { createSceneRenderer } from './game/sceneBinder';
 import { createApp } from './game/app';
 import { generateLevel } from './core/generator';
-import { isCuratedLevelRecord } from './levels/schema';
+import { levelCatalog } from './levels/index';
+import { generateEndlessLevelAsync } from './levels/endless';
+import { mountShell } from './ui/shell';
+import { createSaveStore } from './ui/save';
+import { createHud } from './ui/hud';
+import { createBoosters } from './ui/boosters';
+import { createSlots } from './ui/slots';
+import { createModals } from './ui/modals';
 import type { LevelData } from './core/types';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#scene-canvas');
@@ -44,7 +41,8 @@ injectLayoutVars(appRoot);
 /** L1-band-ish generator params for the boot fallback — deliberately small
  * and reliable rather than difficulty-band-accurate (difficulty.ts's real
  * bands are M1-T5/M5-T1's concern); this only exists so the app can boot
- * and be played if the curated catalog is ever missing/corrupt. */
+ * and be played in the (now purely defensive — levels.json is committed
+ * real data as of M5-T1) case that the curated catalog comes back empty. */
 function generateFallbackLevel(): LevelData {
   const generated = generateLevel({
     id: 1,
@@ -65,33 +63,73 @@ function generateFallbackLevel(): LevelData {
   return generated.level;
 }
 
-async function loadLevels(): Promise<LevelData[]> {
+function loadLevels(): LevelData[] {
   try {
-    const { default: rawLevelsJson } = await import('./levels/levels.json');
-    if (Array.isArray(rawLevelsJson)) {
-      // Cast to unknown[] first — the JSON module's structurally-inferred
-      // element type (a big union of per-entry shapes) doesn't satisfy
-      // filter's `S extends T` type-guard overload directly; `unknown`
-      // trivially does, and isCuratedLevelRecord is the actual runtime
-      // check doing the real narrowing work anyway.
-      const valid = (rawLevelsJson as unknown[]).filter(isCuratedLevelRecord);
-      if (valid.length > 0) return valid;
-    }
+    const count = levelCatalog.levelCount();
+    if (count > 0) return Array.from({ length: count }, (_, i) => levelCatalog.getLevel(i + 1));
   } catch (err) {
     console.error('[bus-escape] curated level catalog unavailable, falling back to a generated level', err);
   }
   return [generateFallbackLevel()];
 }
 
-async function boot(): Promise<void> {
-  const levels = await loadLevels();
+function boot(): void {
+  const levels = loadLevels();
   const renderer = createSceneRenderer(canvas!);
-  const app = createApp({ renderer, bridge: 'animated', levels });
+  const store = createSaveStore(localStorage);
+  const app = createApp({ renderer, bridge: 'animated', levels, economy: { store } });
 
   renderer.mount(appRoot!);
-  app.loadLevel(levels[0]!.id);
+  const shell = mountShell(uiRoot!);
 
-  console.info(`[bus-escape] booted with ${levels.length} level(s), starting at id ${levels[0]!.id}.`);
+  // Resume from the saved level when it's a known curated id; otherwise
+  // (fresh install, or a corrupted/out-of-range save) start at the first
+  // level in the catalog. Endless-mode resume (a saved level > 50 from a
+  // previous session) is intentionally NOT reconstructed here — regenerating
+  // an arbitrarily deep endless level on every boot is unbounded work with
+  // no verification guarantee at that specific number, so a returning
+  // player past L50 restarts the endless run rather than the whole game
+  // (their curated 1..50 progress and economy stay fully intact either way).
+  const savedLevel = store.load().level;
+  const startId = levels.some((l) => l.id === savedLevel) ? savedLevel : levels[0]!.id;
+  app.loadLevel(startId);
+
+  // Highest level id this app currently knows about — starts at the
+  // curated catalog's max and advances by exactly 1 each time an endless
+  // level is generated+registered below, so modals.ts's isLastCuratedLevel
+  // predicate stays correct for every subsequent endless win too, not just
+  // the very first L50->L51 transition (see onEnterEndless below).
+  let highestKnownLevelId = Math.max(...levels.map((l) => l.id));
+
+  const modals = createModals({
+    root: shell,
+    app,
+    isLastCuratedLevel: (id) => id === highestKnownLevelId,
+    onEnterEndless: () => {
+      const nextId = app.saveData.level + 1;
+      modals.showEndlessLoading();
+      generateEndlessLevelAsync(nextId)
+        .then((level) => {
+          highestKnownLevelId = level.id;
+          modals.hideEndlessLoading();
+          app.loadGeneratedLevel(level);
+        })
+        .catch((err: unknown) => {
+          console.error(`[bus-escape] endless level ${nextId} generation failed`, err);
+          modals.hideEndlessLoading();
+        });
+    },
+  });
+
+  createHud({ root: shell, app, onPause: () => modals.showSettings() });
+  createBoosters({ root: shell, app });
+  createSlots({ root: shell, app });
+
+  window.addEventListener('resize', () => {
+    renderer.resize(appRoot!.clientWidth, appRoot!.clientHeight);
+  });
+
+  console.info(`[bus-escape] booted with ${levels.length} curated level(s), starting at id ${startId}.`);
 }
 
-void boot();
+boot();
