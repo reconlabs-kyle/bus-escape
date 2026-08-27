@@ -220,12 +220,46 @@ export class Sim implements SimApi {
     if (this.simStatus === 'won') return false;
     switch (kind) {
       case 'sort':
-        return this.queueEntries.length > 0;
+        // "Applicable" means "would have a real effect", not merely
+        // "there is a queue" — stuck's own precondition (rule 7) already
+        // guarantees a non-empty queue, so a bare queueEntries.length > 0
+        // check would make sort's canApplyBooster true throughout every
+        // stuck episode regardless of whether reordering could help,
+        // making "all 3 canApplyBooster false" structurally unreachable
+        // and app.ts's lost-condition precondition unsatisfiable (found by
+        // Lane D). Sort can only make progress if some queue entry's color
+        // matches a currently-parked vehicle — that's the same predicate
+        // isDeadlocked() checks against the queue *front* specifically,
+        // widened here to the whole queue (sort moves entries out of
+        // order, so a match anywhere is reachable, not just at index 0).
+        return this.hasSortableMatch();
       case 'remix':
+        // Kept as "at least one parked vehicle" (not narrowed further):
+        // a successful remix is verified to guarantee a win before it
+        // commits (tryApplyRemix), so as long as there's something to
+        // recolor it is always a genuine, real escape attempt — unlike
+        // sort, there's no cheap-to-check "would this specific reroll
+        // help" predicate short of actually attempting the reroll+verify,
+        // which is exactly what applyBooster('remix') does.
         return remixTargets(this.snapshot()).length > 0;
       case 'remove':
+        // Kept as "at least one lot vehicle" (not narrowed further): note
+        // remove trims capacity-worth of matching-color entries from the
+        // *tail* of the queue, not the front, so it does not directly
+        // resolve the rule-7 stuck condition the way sort/remix can —
+        // its value is indirect (shrinking future demand), which is why
+        // stuck-escape tests should not rely on remove alone to flip
+        // status back to 'playing'.
         return this.getRemoveTargets().length > 0;
     }
+  }
+
+  /** Does any queue entry (anywhere, not just the front) share a color
+   * with a currently-parked vehicle? Shared by canApplyBooster('sort')
+   * and tryApplySort — sorting can only make progress when this holds. */
+  private hasSortableMatch(): boolean {
+    const parkedColors = new Set(this.vehiclesList.filter((v) => v.zone === 'slot').map((v) => v.color));
+    return this.queueEntries.some((e) => parkedColors.has(e.color));
   }
 
   getRemoveTargets(): number[] {
@@ -358,7 +392,12 @@ export class Sim implements SimApi {
 
   private tryApplySort(budget: VerifyBudget): boolean {
     if (this.simStatus === 'won') return false;
-    if (this.queueEntries.length === 0) return false;
+    // No matching entry anywhere in the queue => reordering is a no-op
+    // (every possible permutation leaves the front unable to board) —
+    // reject immediately rather than spending a verify() budget on an
+    // unchanged state (mirrors canApplyBooster('sort')'s predicate, N5's
+    // "no effect" spirit).
+    if (!this.hasSortableMatch()) return false;
     const parkedColors = new Set(this.vehiclesList.filter((v) => v.zone === 'slot').map((v) => v.color));
     const matching = this.queueEntries.filter((e) => parkedColors.has(e.color));
     const nonMatching = this.queueEntries.filter((e) => !parkedColors.has(e.color));

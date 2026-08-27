@@ -33,8 +33,20 @@ export interface SimApi {
    */
   setUnlockedSlots(n: number): void;
 
-  /** UI reads this instead of re-implementing rules — never derive booster
-   * availability from snapshot() in UI code (D2). */
+  /**
+   * UI reads this instead of re-implementing rules — never derive booster
+   * availability from snapshot() in UI code (D2).
+   *
+   * Means "applying `kind` right now would have a real effect", not merely
+   * "the precondition to attempt it exists". In particular, 'sort' being
+   * applicable requires at least one queue entry (anywhere, not just the
+   * front) to share a color with a currently-parked vehicle — a bare
+   * non-empty-queue check would make 'sort' true throughout every `'stuck'`
+   * episode (rule 7's own precondition already guarantees a non-empty
+   * queue), which would make "all 3 canApplyBooster false" structurally
+   * unreachable and defeat callers (e.g. game/app.ts) that gate a `'lost'`
+   * transition on exactly that condition.
+   */
   canApplyBooster(kind: BoosterKind): boolean;
 
   /** Valid remove-booster targets (vehicle ids), for input gating — the
