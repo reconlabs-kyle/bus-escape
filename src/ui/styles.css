@@ -219,6 +219,20 @@
 .hud-slot--locked {
   background: var(--color-locked);
   border-color: var(--color-panel-border);
+  position: relative;
+}
+
+/* Injected by ui/slots.ts at runtime (not part of shell.ts's static
+ * skeleton) — one per locked cell, showing tuning.SLOT_UNLOCK_COSTS[i]. */
+.hud-slot-cost {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.6rem;
+  font-weight: 800;
+  color: var(--color-ink);
 }
 
 /* --- Booster bar ----------------------------------------------------------- */
@@ -245,6 +259,14 @@
 .hud-booster-button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* Injected by ui/boosters.ts at runtime — the remove booster while
+ * game/input.ts's remove-target-mode is active (waiting for a vehicle
+ * pick). */
+.hud-booster-button--targeting {
+  background: var(--color-accent);
+  border-color: var(--color-accent-ink);
 }
 
 .hud-booster-badge {
@@ -298,4 +320,31 @@
   padding: 1.25rem;
   max-width: min(90vw, 24rem);
   text-align: center;
+}
+
+.hud-modal-card p {
+  margin: 0 0 0.5rem;
+  font-weight: 700;
+}
+
+.hud-modal-actions {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: center;
+  margin-top: 0.75rem;
+}
+
+.hud-modal-actions button {
+  flex: 1 1 auto;
+  padding: 0.5rem 1rem;
+  border-radius: var(--radius-pill);
+  border: var(--outline-width) solid var(--color-panel-border);
+  background: var(--color-panel);
+  font-weight: 800;
+}
+
+.hud-modal-actions button[data-role$='-buy'],
+.hud-modal-actions button[data-role$='-confirm'] {
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
 }
