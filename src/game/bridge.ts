@@ -317,6 +317,15 @@ export function createBridge(renderer: RendererPort, mode: BridgeMode): Bridge {
         const tl = gsap.timeline({
           onComplete: () => {
             untrackTimeline(tl);
+            // Defensive orphan cleanup: normally 'vehicleParked' consumes
+            // (deletes) this entry synchronously right after 'vehicleExited'
+            // (sim.tap() always emits both back-to-back), but if that never
+            // arrived for some reason, don't leave a completed/dead timeline
+            // reference sitting in the map forever — only delete if it's
+            // still THIS timeline (a newer exit for the same id can't exist,
+            // since each vehicle only ever exits once, but this stays
+            // conservative regardless).
+            if (pendingVehicleTimeline.get(event.vehicleId) === tl) pendingVehicleTimeline.delete(event.vehicleId);
             if (capturedEpoch !== epochValue) return;
             unlock(vehicleKey);
             unlock(slotKey);

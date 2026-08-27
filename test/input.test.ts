@@ -75,23 +75,34 @@ describe('M3-T3 input (자동 검사)', () => {
   });
 
   it('remove-target mode ignores a non-target pick and stays active, then applies on a valid target', () => {
-    const { renderer, sim, input } = setup(204);
+    const { taps, renderer, sim, input } = setup(204);
+
+    // getRemoveTargets() only returns 'lot'-zone vehicles (sim.ts), and at
+    // the fresh initial state EVERY vehicle is still in 'lot' — so without
+    // this tap, `nonTarget` below would always be undefined and that half
+    // of the test would never run. Tapping one vehicle first (ordinary tap
+    // mode, not remove-target mode) parks it, guaranteeing a real non-target
+    // to pick against.
+    const parkedVehicleId = taps[0]!;
+    renderer.setPickResult(parkedVehicleId);
+    renderer.firePointerDown(0, 0);
+    expect(sim.snapshot().vehicles.find((v) => v.id === parkedVehicleId)!.zone).not.toBe('lot');
+
     input.setRemoveTargetMode(true);
     expect(input.removeTargetMode).toBe(true);
 
     const targets = sim.getRemoveTargets();
     expect(targets.length).toBeGreaterThan(0);
+    expect(targets).not.toContain(parkedVehicleId); // the just-parked vehicle is no longer a valid target
     const validTarget = targets[0]!;
 
-    // A vehicle NOT among the valid remove targets (if any exists) must be
-    // ignored, leaving targeting mode active.
-    const nonTarget = sim.snapshot().vehicles.find((v) => !targets.includes(v.id));
-    if (nonTarget) {
-      renderer.setPickResult(nonTarget.id);
-      renderer.firePointerDown(3, 3);
-      expect(input.removeTargetMode).toBe(true);
-      expect(sim.snapshot().vehicles.find((v) => v.id === nonTarget.id)!.zone).toBe('lot');
-    }
+    // The parked (non-target) vehicle must be ignored, leaving targeting
+    // mode active and its zone unchanged.
+    const parkedZoneBefore = sim.snapshot().vehicles.find((v) => v.id === parkedVehicleId)!.zone;
+    renderer.setPickResult(parkedVehicleId);
+    renderer.firePointerDown(3, 3);
+    expect(input.removeTargetMode).toBe(true);
+    expect(sim.snapshot().vehicles.find((v) => v.id === parkedVehicleId)!.zone).toBe(parkedZoneBefore);
 
     renderer.setPickResult(validTarget);
     renderer.firePointerDown(4, 4);
