@@ -344,7 +344,18 @@
 }
 
 .hud-modal-actions button[data-role$='-buy'],
-.hud-modal-actions button[data-role$='-confirm'] {
+.hud-modal-actions button[data-role$='-confirm'],
+.hud-modal-actions button[data-role='win-next-level'],
+.hud-modal-actions button[data-role='win-enter-endless'] {
   background: var(--color-accent);
   color: var(--color-accent-ink);
+}
+
+.hud-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  justify-content: center;
+  font-weight: 600;
+  margin-bottom: 0.5rem;
 }
