@@ -65,7 +65,20 @@ const DIR_WORLD: Record<Dir, readonly [number, number]> = {
   W: [-1, 0],
 };
 
-function vehicleCenterWorld(anchor: readonly [number, number], dir: Dir, lengthCells: number, grid: GridSpec): WorldPoint {
+/** Static heading (radians) for a vehicle currently facing `dir`, before any
+ * route tangent is involved — same atan2(x,z) convention as getTangentAt
+ * (vehicles.ts's rotationY). Used by bridge.ts's reconcile() fallback to pose
+ * lot-zone vehicles without building a route. */
+export function dirHeading(dir: Dir): number {
+  const [dx, dz] = DIR_WORLD[dir];
+  return Math.atan2(dx, dz);
+}
+
+/** World position of a vehicle's geometric center (average of its occupied
+ * cells) in the lot zone — exported for bridge.ts's static-pose (reconcile)
+ * and remove-booster (helicopter target) cases, which need a vehicle's
+ * current position without a full exit route. */
+export function vehicleCenterWorld(anchor: readonly [number, number], dir: Dir, lengthCells: number, grid: GridSpec): WorldPoint {
   const cells = cellsOf(anchor, dir, lengthCells);
   let sumCol = 0;
   let sumRow = 0;

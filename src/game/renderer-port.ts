@@ -58,6 +58,22 @@ export interface RendererPort {
     kind: 'dust' | 'smokeTrail' | 'confetti' | 'stuckShake' | 'helicopterPickup',
     at?: WorldPoint,
   ): void;
+
+  // --- Input (additive, M3-T3) -----------------------------------------------
+  /**
+   * Ray-picks the topmost vehicle under canvas-relative pointer coordinates
+   * (CSS pixels), or null if none — the renderer owns the raw
+   * THREE.Raycaster/Scene/Camera, so game/input.ts never needs a three
+   * reference of its own.
+   */
+  pickVehicleAt(clientX: number, clientY: number): number | null;
+  /**
+   * Subscribes to raw pointer-down events on the mounted canvas, delivering
+   * already-canvas-relative coordinates. Returns an unsubscribe function.
+   * game/input.ts is the sole consumer — this keeps it three/DOM-canvas-free,
+   * matching this file's contract of never handing out a raw HTMLElement.
+   */
+  onPointerDown(cb: (clientX: number, clientY: number) => void): () => void;
 }
 
 export interface CreateAppOptions {
