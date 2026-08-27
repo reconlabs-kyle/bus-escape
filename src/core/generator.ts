@@ -202,7 +202,7 @@ function tryPlaceVehicles(
 ): PlacementResult | null {
   const gridSpec = parseMask({ w, h, mask });
   const budget = usableCells(gridSpec) * densityMax;
-  const occupancy: Occupancy = new Map();
+  let occupancy: Occupancy = new Map();
   const placed: VehicleDef[] = [];
   let cellsUsed = 0;
   let globalRetries = 0;
@@ -230,7 +230,15 @@ function tryPlaceVehicles(
     const vehicle: VehicleDef = { id: nextId++, kind, color, dir, anchor };
     placed.push(vehicle);
     const occupiedNow = new Set(cells.map(([c, r]) => cellKey(c, r)));
-    for (const [c, r] of cells) occupancy.set(cellKey(c, r), vehicle.id);
+    // Rebuild via grid.ts's buildOccupancy (the canonical constructor)
+    // rather than a hand-rolled Map — it's the same O(n) cost as the
+    // manual .set() loop this replaces (n <= ~43 vehicles, negligible
+    // either way) but also gets buildOccupancy's overlap-detection throw
+    // as a real safety net instead of silently trusting placement never
+    // produces one.
+    occupancy = buildOccupancy(
+      placed.map((v) => ({ id: v.id, anchor: v.anchor, dir: v.dir, length: LENGTH[v.kind] })),
+    );
     // Remove the just-occupied cells from the free-cell pool (in place,
     // O(freeCells.length) — only runs once per successful placement, not
     // per retry attempt).

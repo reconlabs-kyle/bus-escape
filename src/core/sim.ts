@@ -140,7 +140,7 @@ export class Sim implements SimApi {
     if (!v) return 'rejected';
 
     const cells = cellsOf(v.anchor, v.dir, LENGTH[v.kind]);
-    const front = cells[cells.length - 1]!;
+    const front = frontCell(v.anchor, v.dir, LENGTH[v.kind]);
     const path = rayCells(front, v.dir, this.gridSpec);
     if (!isPathClear(path, this.occupancy)) {
       this.emit({ type: 'vehicleBumped', vehicleId, reason: 'blocked' });
@@ -245,14 +245,21 @@ export class Sim implements SimApi {
         // which is exactly what applyBooster('remix') does.
         return remixTargets(this.snapshot()).length > 0;
       case 'remove':
-        // Kept as "at least one lot vehicle" (not narrowed further): note
-        // remove trims capacity-worth of matching-color entries from the
-        // *tail* of the queue, not the front, so it does not directly
-        // resolve the rule-7 stuck condition the way sort/remix can —
-        // its value is indirect (shrinking future demand), which is why
-        // stuck-escape tests should not rely on remove alone to flip
-        // status back to 'playing'.
-        return this.getRemoveTargets().length > 0;
+        // Same "real effect" principle as sort (quality-review finding,
+        // design-acknowledged limitation): remove trims capacity-worth of
+        // matching-color entries from the *tail* of the queue and never
+        // touches the front or any parked vehicle's color, so it can never
+        // change whether rule 7's condition (front doesn't match any
+        // parked color) holds — it structurally cannot resolve a stuck
+        // episode. While genuinely stuck, remove therefore has no real
+        // effect on the thing that matters (getting unstuck), so this
+        // returns false regardless of getRemoveTargets(); outside of
+        // 'stuck' it's still a legitimate proactive move (shrinking future
+        // demand), gated only by "is there a lot vehicle to remove". This
+        // also makes app.ts's hasAffordableEscape (3-boosters-inapplicable
+        // check) naturally consistent — a still-stuck sim can no longer
+        // report remove as an available-but-useless out.
+        return this.simStatus !== 'stuck' && this.getRemoveTargets().length > 0;
     }
   }
 
@@ -362,14 +369,30 @@ export class Sim implements SimApi {
   /** Builds an independent scratch Sim pre-loaded with the given candidate
    * vehicles/queue (same class, so private field access across instances is
    * allowed) — used to verify a hypothetical post-booster state without
-   * mutating `this`. Always starts 'playing' regardless of `this`'s current
-   * status: the scratch run itself IS the "can we still make progress"
-   * check, so it must not short-circuit as already-stuck/won. */
+   * mutating `this`. Status starts 'won' iff the candidate queue is already
+   * empty, else 'playing' — never pre-seeded as 'stuck' even if the
+   * candidate happens to satisfy rule 7's condition, since the scratch run
+   * itself IS the "can we still make progress" check and must not
+   * short-circuit before solveFromSim gets a chance to try (a candidate
+   * that looks stuck by rule 7 but has no lot vehicles left able to tap is
+   * still correctly caught by solveFromSim's own "no candidate tappable"
+   * fallback either way).
+   *
+   * M2 fix (quality-review finding): this used to hardcode 'playing'
+   * unconditionally, even for a candidate whose queue is ALREADY empty (the
+   * exact shape produced by e.g. a remove() that finishes the level) — an
+   * empty queue means step()'s very first line (`front === undefined`)
+   * returns false immediately without ever reaching evaluateAfterMutation's
+   * win check, so solveFromSim's settleWithSampling() pass was a silent
+   * no-op and the outer loop then hit its "no lot vehicles left" branch and
+   * reported the candidate unsolvable — misclassifying an already-won
+   * candidate as a dead end, which meant a remove that would finish the
+   * level was always rejected. */
   private buildCandidateSim(vehicles: readonly VehicleRuntime[], queueEntries: readonly QueueEntry[]): Sim {
     const scratch = new Sim(this.level, { unlockedSlots: this.unlockedSlotsCount, seed: this.seed });
     scratch.vehiclesList = vehicles.map((v) => ({ ...v, anchor: [...v.anchor] as [number, number] }));
     scratch.queueEntries = queueEntries.map((e) => ({ ...e }));
-    scratch.simStatus = 'playing';
+    scratch.simStatus = queueEntries.length === 0 ? 'won' : 'playing';
     scratch.slotsList = scratch.slotsList.map((s, i) => {
       const occupant = scratch.vehiclesList.find((v) => v.zone === 'slot' && v.slot === i);
       return { index: i, occupantVehicleId: occupant ? occupant.id : null };
@@ -435,6 +458,12 @@ export class Sim implements SimApi {
 
   private tryApplyRemove(arg: number | undefined, budget: VerifyBudget): boolean {
     if (this.simStatus === 'won') return false;
+    // Mirrors canApplyBooster('remove')'s "no real effect while stuck"
+    // rule — reject immediately rather than spending a verify() budget
+    // confirming what's already structurally guaranteed: remove never
+    // touches the front of the queue or any parked vehicle's color, so it
+    // cannot change whether rule 7's stuck condition holds.
+    if (this.simStatus === 'stuck') return false;
     if (arg === undefined) return false;
     const target = this.vehiclesList.find((v) => v.id === arg && v.zone === 'lot');
     if (!target) return false;
@@ -483,10 +512,77 @@ export class Sim implements SimApi {
 
     const scratchRng = this.makeScratchRng();
     const firstPolicy = this.firstPolicyHint();
+    const frontColor = this.queueEntries[0]?.color;
+
+    // C2 fix (quality-review finding — real-world remix success was 0/372
+    // on the curated 50, and remained 0/372 even at a 270-solve offline
+    // budget: not a budget/luck problem, a balance problem). Recoloring a
+    // parked vehicle changes how much of the level's TOTAL remaining
+    // capacity is available for its old color vs. its new one. Levels here
+    // are tightly balanced (queue length == sum of ALL vehicle capacities,
+    // no slack anywhere) — a naive "recolor everyone uniform-random"
+    // reassignment (or even "front's color -> one random target, random
+    // for the rest") almost always strands some other color's remaining
+    // demand with too little supply, or over-supplies a color and
+    // permanently parks a vehicle that can never fill (and never departs,
+    // eating a slot forever) — both make full winnability impossible
+    // regardless of solve budget, which is exactly the 0% this reproduced.
+    //
+    // A reassignment is *safe* for the color a target currently holds iff
+    // the rest of the level's remaining capacity in that color (i.e. not
+    // counting this target) still covers the remaining queue demand for
+    // it — moving this target away can't strand anyone. Only targets
+    // passing that check are candidates to receive the front's color;
+    // every other target is left at its current color rather than also
+    // randomized, since an untouched target can't newly break balance.
+    const remainingCapacityByColor = new Map<ColorId, number>();
+    const targetRemainingCapacity = new Map<number, number>();
+    for (const v of this.vehiclesList) {
+      if (v.zone !== 'lot' && v.zone !== 'slot') continue;
+      const remainingCap = CAPACITY[v.kind] - v.boarded;
+      remainingCapacityByColor.set(v.color, (remainingCapacityByColor.get(v.color) ?? 0) + remainingCap);
+      if (targets.includes(v.id)) targetRemainingCapacity.set(v.id, remainingCap);
+    }
+    const demandByColor = new Map<ColorId, number>();
+    for (const e of this.queueEntries) demandByColor.set(e.color, (demandByColor.get(e.color) ?? 0) + 1);
+
+    const safeTargets = targets.filter((id) => {
+      const v = this.vehiclesList.find((x) => x.id === id)!;
+      const ownCap = targetRemainingCapacity.get(id) ?? 0;
+      const restCapacity = (remainingCapacityByColor.get(v.color) ?? 0) - ownCap;
+      const demand = demandByColor.get(v.color) ?? 0;
+      return restCapacity >= demand;
+    });
+    // If nothing is strictly safe (every target's color is exactly
+    // cornered, as in the example above), fall back to trying all targets
+    // anyway — verify() is still the final, authoritative gate (P2); this
+    // is only a heuristic for which attempts are worth spending budget on.
+    const candidatePool = safeTargets.length > 0 ? safeTargets : targets;
+
     let solvesUsed = 0;
     for (let attempt = 0; attempt < REMIX_MAX_REROLLS && solvesUsed < budget.maxSolves; attempt++) {
       const recolor = new Map<number, ColorId>();
-      for (const id of targets) recolor.set(id, randInt(scratchRng, 0, this.colorCount) as ColorId);
+      if (frontColor !== undefined && candidatePool.length > 0) {
+        // Cycle deterministically through the candidate pool for the first
+        // full pass (attempt < candidatePool.length): a random pick from a
+        // small (often size-1) pool would otherwise waste whole attempts
+        // re-trying the exact same single-target reassignment. Once every
+        // candidate has had its solo turn, later attempts additionally
+        // perturb one more *safe* target (never a cornered one) to a fresh
+        // random color, exploring 2-change combinations before giving up.
+        const luckyTarget = candidatePool[attempt % candidatePool.length]!;
+        recolor.set(luckyTarget, frontColor);
+        if (attempt >= candidatePool.length && safeTargets.length > 1) {
+          const extra = safeTargets[randInt(scratchRng, 0, safeTargets.length)]!;
+          if (extra !== luckyTarget) recolor.set(extra, randInt(scratchRng, 0, this.colorCount) as ColorId);
+        }
+      } else {
+        // No queue left (shouldn't normally coincide with 'stuck', but
+        // stay well-defined) or genuinely nothing to reassign -- still
+        // draw one value so scratchRng's cursor stays deterministic across
+        // attempts regardless of which branch ran.
+        randInt(scratchRng, 0, this.colorCount);
+      }
       const candidateVehicles = this.vehiclesList.map((v) =>
         recolor.has(v.id) ? { ...v, color: recolor.get(v.id)! } : v,
       );

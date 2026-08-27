@@ -264,12 +264,45 @@ describe('booster: reachability of app.ts\'s lost precondition (3 boosters inapp
     expect(sim.snapshot().unlockedSlots).toBe(TOTAL_SLOTS); // no locked slot left to unlock
 
     expect(sim.canApplyBooster('sort')).toBe(false); // queue is entirely color 0, matches nothing parked
-    expect(sim.canApplyBooster('remove')).toBe(false); // lot is empty, nothing left to remove
+    expect(sim.canApplyBooster('remove')).toBe(false); // lot is empty (no targets) AND stuck (no real effect either way)
     // canApplyBooster('remix') is TRUE here (7 parked vehicles) — see note
     // below. This scenario reaches 2 of the 3 rule-level preconditions
     // app.ts's lost condition needs; the third does not close at the sim
     // level under remix's current (team-lead-endorsed) semantics.
     expect(sim.canApplyBooster('remix')).toBe(true);
+  });
+
+  it('remove stays false while stuck even when a lot target genuinely exists (real-effect principle, not just "no targets")', () => {
+    // Same 4-parked/no-match stuck shape as stuckNoMatchLevel, plus a 5th
+    // car left untapped in its own column — a real, valid remove target
+    // (getRemoveTargets() is non-empty) that nonetheless can't help:
+    // removing it only trims the queue *tail*, never the front, so it
+    // cannot resolve rule 7 either way. This is what actually exercises
+    // the "false even with targets" rule — the level-912 case above has an
+    // empty lot, so it was already false for the OTHER (targets.length===0)
+    // reason and didn't prove this one on its own.
+    const level: LevelData = {
+      id: 913,
+      grid: { w: 5, h: 2 },
+      vehicles: [
+        { id: 1, kind: 'car', color: 1, dir: 'N', anchor: [0, 1] },
+        { id: 2, kind: 'car', color: 2, dir: 'N', anchor: [1, 1] },
+        { id: 3, kind: 'car', color: 3, dir: 'N', anchor: [2, 1] },
+        { id: 4, kind: 'car', color: 4, dir: 'N', anchor: [3, 1] },
+        { id: 5, kind: 'car', color: 5, dir: 'N', anchor: [4, 1] }, // stays in lot
+      ],
+      queue: [0, 0, 0, 0],
+      freeSlots: 4,
+      difficulty: 1,
+    };
+    const sim = new Sim(level, { unlockedSlots: 4 });
+    for (let id = 1; id <= 4; id++) expect(sim.tap(id)).toBe('exited');
+    expect(sim.status).toBe('stuck');
+    expect(sim.getRemoveTargets()).toEqual([5]); // a real target exists
+    expect(sim.canApplyBooster('remove')).toBe(false); // still false — stuck, no real effect
+    const before = sim.snapshot();
+    expect(sim.applyBooster('remove', 5)).toBe(false); // tryApplyRemove agrees, and changes nothing
+    expect(sim.snapshot()).toEqual(before);
   });
 
   // NOT SATISFIABLE AT THE SIM LEVEL, documented rather than forced: rule 7
@@ -403,5 +436,45 @@ describe('booster: D2/D3 — sort/remove/remix reverify actually tries level.pol
     const before = hintedSim.snapshot();
     expect(hintedSim.applyBooster('remix', undefined, budget)).toBe(false); // depthFirst's first draw -> unsolvable, rejected
     expect(hintedSim.snapshot()).toEqual(before); // N5: rngCursor included — rejected reroll leaves it untouched too
+  });
+});
+
+describe('booster: M2 fix — a remove that finishes the level must be accepted, not misclassified as a dead end', () => {
+  it('removing the last lot vehicle, when it empties the candidate queue, wins immediately', () => {
+    // A (color 0, cap 4) parks and fully boards first, departing and
+    // freeing its slot (status stays 'playing', not stuck — 4 slots, only
+    // 1 ever occupied at a time here). B (color 1, cap 4) is left
+    // untouched in the lot the whole time. The remaining queue is then
+    // exactly B's 4-entry color-1 block — removing B trims all 4 of them,
+    // leaving an EMPTY candidate queue. Before the M2 fix,
+    // buildCandidateSim hardcoded 'playing' regardless of whether the
+    // candidate queue was already empty, so solveFromSim's settle pass was
+    // a no-op (step() bails out on an undefined front before ever
+    // reaching the win check) and the outer loop's "no lot vehicles left"
+    // fallback reported the candidate unsolvable — a remove that would
+    // finish the level was always rejected.
+    const level: LevelData = {
+      id: 914,
+      grid: { w: 2, h: 2 },
+      vehicles: [
+        { id: 1, kind: 'car', color: 0, dir: 'N', anchor: [0, 1] }, // A
+        { id: 2, kind: 'car', color: 1, dir: 'N', anchor: [1, 1] }, // B
+      ],
+      queue: [0, 0, 0, 0, 1, 1, 1, 1],
+      freeSlots: 4,
+      difficulty: 1,
+    };
+    const sim = new Sim(level, { unlockedSlots: 4 });
+    expect(sim.tap(1)).toBe('exited');
+    sim.settle();
+    expect(sim.status).toBe('playing'); // A departed, slot freed, not stuck
+    expect(sim.snapshot().remaining).toBe(4);
+    expect(sim.getRemoveTargets()).toEqual([2]);
+
+    expect(sim.applyBooster('remove', 2)).toBe(true);
+    const after = sim.snapshot();
+    expect(after.remaining).toBe(0);
+    expect(after.status).toBe('won');
+    expect(after.vehicles.find((v) => v.id === 2)!.zone).toBe('removed');
   });
 });
