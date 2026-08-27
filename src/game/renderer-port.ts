@@ -10,9 +10,10 @@
 // changes to this interface are expected as M2/M3 land; avoid breaking
 // existing signatures once a lane starts depending on them.
 
-import type { ColorId, LevelData } from '../core/types';
+import type { BoosterKind, ColorId, LevelData, SaveData } from '../core/types';
 import type { SimApi } from '../core/sim-api';
 import type { WorldPoint } from '../render/layout';
+import type { SaveStore } from '../ui/save';
 
 /**
  * Time-control mode for the render bridge (axis B, ADR-2).
@@ -93,6 +94,27 @@ export interface CreateAppOptions {
    * exist for tests/gates only. */
   bridge: BridgeMode;
   levels: LevelData[];
+  /**
+   * Additive (Wave 4, M4 economy wiring). When provided, createApp owns the
+   * full economy lifecycle end to end: it loads `store` once at
+   * construction, persists every booster purchase/use, slot unlock, and
+   * level-clear reward back through it, seeds each loaded Sim's
+   * `unlockedSlots` from the player's permanently-purchased count (not the
+   * level's bare `freeSlots` default), and folds the player's ACTUAL coin
+   * balance + booster inventory into the AC#4 'lost' determination (see
+   * `AppApi`'s booster/slot methods below and app.ts's
+   * `hasAffordableEscape`). `main.ts` MUST supply this (backed by
+   * `createSaveStore(localStorage)`) for the real game; it is optional here
+   * only so headless tests that don't care about persistence (most of
+   * `test/app.headless.test.ts`) can keep constructing an app without one.
+   * When omitted, createApp falls back to the original sim-only
+   * `hasObservableEscape` check (pre-Wave-4 behavior) — a booster that is
+   * merely *structurally* possible counts as an escape whether or not a
+   * (nonexistent) player could actually afford to use it, and `saveData`
+   * reads as `defaultSaveData()` with every mutating method (below) a no-op
+   * returning `false`.
+   */
+  economy?: { store: SaveStore };
 }
 
 /**
@@ -137,6 +159,44 @@ export interface AppApi {
    */
   setRemoveTargetMode(active: boolean): void;
   readonly removeTargetMode: boolean;
+
+  // --- Economy (additive, Wave 4 M4 economy wiring) -----------------------
+  // All four members below are backed by `CreateAppOptions.economy` — see
+  // its doc comment for the no-adapter fallback behavior (reads as
+  // defaultSaveData(), every mutator is a false-returning no-op).
+
+  /** Current economy snapshot (coins/boosters/unlockedSlots/level). Always
+   * safe to read unconditionally — UI code never needs to null-check this
+   * depending on whether an economy adapter happens to be wired up. */
+  readonly saveData: SaveData;
+  /** Fires whenever `saveData` changes (purchase, use, slot unlock, level
+   * reward) — the economy analogue of `onStatusChange`. */
+  onSaveDataChange(cb: (data: SaveData) => void): () => void;
+  /** Buys one charge of `kind` (ui/economy.ts's `purchaseBooster`) and
+   * persists. Returns `false`, with `saveData` byte-for-byte unchanged, on
+   * an insufficient balance or a missing economy adapter. */
+  purchaseBooster(kind: BoosterKind): boolean;
+  /**
+   * Spends one OWNED charge of `kind` and applies it to the running sim in
+   * one atomic step (N5 extended across the economy boundary, see app.ts's
+   * `tryUseBooster` doc comment): the charge is only actually deducted (and
+   * persisted) if `sim.applyBooster(kind, arg)` itself returns `true`.
+   * Returns `false` — with `saveData` unchanged — when there is no owned
+   * charge, no economy adapter, or the sim-level application itself fails.
+   * This is also the path `sim.applyBooster` on the `sim`/`AppApi.sim`
+   * object routes through internally once an economy adapter is present
+   * (so game/input.ts's existing remove-booster tap flow gets the same
+   * accounting without any change to that file).
+   */
+  useBooster(kind: BoosterKind, arg?: number): boolean;
+  /**
+   * Unlocks the next locked slot: charges ui/economy.ts's
+   * `nextSlotUnlockCost(saveData)`, then calls `sim.setUnlockedSlots` (which
+   * re-evaluates stuck/win synchronously, R9). Returns `false` — with
+   * `saveData` unchanged — when there is no next slot, an insufficient
+   * balance, or no economy adapter.
+   */
+  unlockNextSlot(): boolean;
 }
 
 /** `createApp(opts)` shape — declared as a function type (not implemented
