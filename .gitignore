@@ -1,0 +1,10 @@
+node_modules/
+dist/
+reports/
+coverage/
+*.log
+.DS_Store
+
+# OMC orchestration runtime state (not project content); .omc/skills/** would
+# be the intentional committable exception, but this project has none yet.
+.omc/
