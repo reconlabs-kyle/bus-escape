@@ -15,6 +15,28 @@ export interface SimApi {
    * exposes a raw mutable `state` property. */
   snapshot(): SimState;
 
+  /**
+   * Taps a lot vehicle to try to move it out (rules.ts P1's exit/park
+   * mechanics). This method alone never boards anyone or advances the
+   * queue — callers driving a bare `Sim` (offline tests, the solver) must
+   * call `settle()` themselves to do that; `tap()` performs no implicit
+   * settle().
+   *
+   * Divergence note: the `sim` instance `AppApi` actually exposes to UI
+   * code (renderer-port.ts documents HUD/boosters/slots calling
+   * `tap`/`applyBooster`/`setUnlockedSlots` directly on it, not through
+   * `AppApi`) is NOT a bare `Sim` — it is game/app.ts's
+   * `wrapSimWithEconomy` Proxy, which wraps this method (and
+   * `applyBooster`/`setUnlockedSlots`) to call `settle()` automatically
+   * after a successful call, before returning (D1: a tap/booster/unlock
+   * can newly enable boarding, and app.ts's status refresh depends on that
+   * boarding having already happened). That auto-settle is app-layer
+   * behavior grafted on by the Proxy, not part of this frozen `SimApi`
+   * contract — a bare `Sim` instance never does it on its own. Recorded
+   * here because it is a real, load-bearing divergence between what this
+   * interface promises and what UI code actually observes when it calls
+   * `sim.tap(...)` through the exposed instance.
+   */
   tap(vehicleId: number): TapResult;
 
   /** Advance one discrete simulation step (e.g. one queue-front boarding

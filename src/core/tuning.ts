@@ -113,6 +113,19 @@ export interface RemixSwapCandidate {
  * to a parked vehicle could never let it board, permanently wasting a
  * slot for no benefit.
  *
+ * Same-priority ties break by id, descending, same convention as
+ * solver.ts's orderCandidates (solver.ts:104): generator.ts assigns ids in
+ * insertion order and the reverse-insertion witness escape order is
+ * highest-id-first, so preferring higher ids biases toward that witness
+ * structure. Broken first by lotId (the vehicle staying in the lot after
+ * the swap, still subject to the solver's future tap-order search —
+ * parkedId's vehicle is already fixed in its slot, no analogous ordering
+ * concern), then by parkedId (multiple empty parked vehicles can share the
+ * same priority AND the same lotId, e.g. several same-color candidates for
+ * one needed lot color — lotId alone doesn't fully disambiguate those).
+ * Without this, tie order was incidental array iteration order (emptyParked
+ * x lotVehicles nesting), not a rule.
+ *
  * Partially-boarded parked vehicles are excluded as the parked side of any
  * pair (boarded > 0 means passengers are already recorded under its
  * current color — already decremented from `remaining` and unrelated to
@@ -142,6 +155,6 @@ export function remixSwapCandidates(state: SimState): RemixSwapCandidate[] {
       scored.push({ parkedId: p.id, lotId: v.id, priority });
     }
   }
-  scored.sort((a, b) => a.priority - b.priority);
+  scored.sort((a, b) => a.priority - b.priority || b.lotId - a.lotId || b.parkedId - a.parkedId);
   return scored.map(({ parkedId, lotId }) => ({ parkedId, lotId }));
 }
