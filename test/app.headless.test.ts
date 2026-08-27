@@ -1,0 +1,239 @@
+// AC#1 + AC#4 automated headless checks (plan §4 M3-T5, §6.2 G4). Drives
+// createApp({ renderer: nullRenderer, bridge: 'immediate', levels }) end to
+// end with no WebGL context at all — this is what makes the 50-level
+// curated-catalog replay and the CI gate both actually runnable.
+
+import { describe, expect, it } from 'vitest';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import type { LevelData } from '../src/core/types';
+import type { SimApi } from '../src/core/sim-api';
+import { generateLevel } from '../src/core/generator';
+import { TOTAL_SLOTS } from '../src/core/rules';
+import { createApp, hasObservableEscape } from '../src/game/app';
+import { createNullRenderer } from '../src/game/null-renderer';
+import { smallGeneratorParams } from './fixtures';
+
+const LEVELS_JSON_PATH = fileURLToPath(new URL('../src/levels/levels.json', import.meta.url));
+const LEVELS_JSON_EXISTS = existsSync(LEVELS_JSON_PATH);
+
+// eslint-disable-next-line no-console -- names which branch is exercised, per
+// the project's "동적 스킵 사유 로깅" convention (test.skip is banned).
+console.info(
+  `[app.headless.test] src/levels/levels.json ${LEVELS_JSON_EXISTS ? 'found' : 'not found'} — ` +
+    `exercising the ${LEVELS_JSON_EXISTS ? "'present'" : "'absent'"} branch via describe.runIf.`,
+);
+
+// 4 same-color(1) cars, each immediately tappable, 4 free slots — parking
+// all 4 leaves every active slot full of color 1 while the queue is entirely
+// color 0 (rule 7's stuck condition). Same construction as
+// test/sim.deadlock.test.ts's deadlockLevel(), inlined here so this file
+// doesn't reach across test files.
+function deadlockLevel(id: number): LevelData {
+  return {
+    id,
+    grid: { w: 4, h: 2 },
+    vehicles: [
+      { id: 1, kind: 'car', color: 1, dir: 'N', anchor: [0, 1] },
+      { id: 2, kind: 'car', color: 1, dir: 'N', anchor: [1, 1] },
+      { id: 3, kind: 'car', color: 1, dir: 'N', anchor: [2, 1] },
+      { id: 4, kind: 'car', color: 1, dir: 'N', anchor: [3, 1] },
+    ],
+    queue: [0, 0, 0, 0],
+    freeSlots: 4,
+    difficulty: 1,
+  };
+}
+
+describe('M3-T5 app.headless — generated-level e2e (tap -> park -> board -> depart -> win)', () => {
+  it('replays a generated level\'s winning tap sequence to a win, driving visuals through the renderer', () => {
+    const generated = generateLevel(smallGeneratorParams({ id: 301, seed: 301 }));
+    if (!generated) throw new Error('app.headless.test: failed to generate level seed=301');
+    const { level, taps } = generated;
+
+    const renderer = createNullRenderer();
+    const app = createApp({ renderer, bridge: 'immediate', levels: [level] });
+    app.loadLevel(level.id);
+    expect(app.status).toBe('playing');
+    expect(renderer.calls.some((c) => c.method === 'loadLevel')).toBe(true);
+
+    for (const vehicleId of taps) {
+      const result = app.sim.tap(vehicleId);
+      expect(result).toBe('exited');
+      app.sim.settle();
+    }
+
+    expect(app.sim.status).toBe('won');
+    expect(app.status).toBe('won');
+    expect(renderer.calls.some((c) => c.method === 'setVehicleParked' && c.parked === true)).toBe(true);
+    expect(renderer.calls.some((c) => c.method === 'playEffect' && c.kind === 'confetti')).toBe(true);
+  });
+
+  it('restart() resets sim to the initial state and app.status back to playing', () => {
+    const generated = generateLevel(smallGeneratorParams({ id: 302, seed: 302 }));
+    if (!generated) throw new Error('app.headless.test: failed to generate level seed=302');
+    const { level, taps } = generated;
+
+    const renderer = createNullRenderer();
+    const app = createApp({ renderer, bridge: 'immediate', levels: [level] });
+    app.loadLevel(level.id);
+
+    for (const vehicleId of taps) {
+      app.sim.tap(vehicleId);
+      app.sim.settle();
+    }
+    expect(app.status).toBe('won');
+
+    app.restart();
+    expect(app.status).toBe('playing');
+    expect(app.sim.status).toBe('playing');
+    expect(app.sim.snapshot().remaining).toBe(level.queue.length);
+  });
+});
+
+describe('M3-T5 app.headless — deadlock -> stuck -> lost determination', () => {
+  it('a real stuck state does NOT become lost (sort stays structurally available while the queue is non-empty)', () => {
+    const level = deadlockLevel(303);
+    const renderer = createNullRenderer();
+    const app = createApp({ renderer, bridge: 'immediate', levels: [level] });
+    app.loadLevel(level.id);
+
+    for (let id = 1; id <= 4; id++) expect(app.sim.tap(id)).toBe('exited');
+    expect(app.sim.status).toBe('stuck');
+    expect(app.status).toBe('stuck');
+    expect(app.sim.canApplyBooster('sort')).toBe(true); // always true while queue is non-empty
+  });
+
+  it('applying a booster from a stuck state carries app.status back to playing (부스터 경유 흐름)', () => {
+    const level = deadlockLevel(304);
+    const renderer = createNullRenderer();
+    const app = createApp({ renderer, bridge: 'immediate', levels: [level] });
+    app.loadLevel(level.id);
+
+    for (let id = 1; id <= 4; id++) app.sim.tap(id);
+    expect(app.status).toBe('stuck');
+
+    const applied = app.sim.applyBooster('remix', undefined, { policies: 'greedyFirst', maxSolves: 30, maxMs: 100000 });
+    expect(applied).toBe(true);
+    expect(app.sim.status).toBe('playing');
+    expect(app.status).toBe('playing');
+  });
+
+  it('restart() also recovers app.status from stuck back to playing', () => {
+    const level = deadlockLevel(305);
+    const renderer = createNullRenderer();
+    const app = createApp({ renderer, bridge: 'immediate', levels: [level] });
+    app.loadLevel(level.id);
+
+    for (let id = 1; id <= 4; id++) app.sim.tap(id);
+    expect(app.status).toBe('stuck');
+
+    app.restart();
+    expect(app.status).toBe('playing');
+    expect(app.sim.status).toBe('playing');
+  });
+
+  // hasObservableEscape is the pure decision function app.ts's lost
+  // determination is built on. sim.ts's canApplyBooster('sort') is `true`
+  // whenever the queue is non-empty (a precondition of 'stuck' itself, see
+  // sim.ts's isDeadlocked()), which makes "all 3 canApplyBooster false"
+  // structurally UNREACHABLE via a real Sim instance mid-game — so the
+  // AND-condition itself is exercised directly here against a synthetic
+  // SimApi, proving the exact conditional the plan specifies (AC#4: "(3종
+  // canApplyBooster 전부 false) ∧ (... 잠금 슬롯 해제 모두 불가)"), decoupled
+  // from whether today's sim.ts implementation can ever produce that input.
+  describe('hasObservableEscape — exact AND-condition unit coverage', () => {
+    function fakeSim(overrides: {
+      sort?: boolean;
+      remix?: boolean;
+      remove?: boolean;
+      unlockedSlots?: number;
+    }): SimApi {
+      const { sort = false, remix = false, remove = false, unlockedSlots = TOTAL_SLOTS } = overrides;
+      return {
+        status: 'stuck',
+        snapshot: () =>
+          ({
+            vehicles: [],
+            slots: [],
+            queue: [0],
+            passengers: [],
+            remaining: 1,
+            status: 'stuck',
+            unlockedSlots,
+            rngCursor: 0,
+          }) as ReturnType<SimApi['snapshot']>,
+        tap: () => 'rejected',
+        step: () => false,
+        settle: () => {},
+        setUnlockedSlots: () => {},
+        canApplyBooster: (kind) => (kind === 'sort' ? sort : kind === 'remix' ? remix : remove),
+        getRemoveTargets: () => [],
+        applyBooster: () => false,
+        restart: () => {},
+      };
+    }
+
+    it('returns false (no escape -> lost) only when all 3 boosters are inapplicable AND every slot is unlocked', () => {
+      expect(hasObservableEscape(fakeSim({ sort: false, remix: false, remove: false, unlockedSlots: TOTAL_SLOTS }))).toBe(false);
+    });
+
+    it('returns true when any single booster remains applicable, regardless of slot state', () => {
+      expect(hasObservableEscape(fakeSim({ sort: true, remix: false, remove: false, unlockedSlots: TOTAL_SLOTS }))).toBe(true);
+      expect(hasObservableEscape(fakeSim({ sort: false, remix: true, remove: false, unlockedSlots: TOTAL_SLOTS }))).toBe(true);
+      expect(hasObservableEscape(fakeSim({ sort: false, remix: false, remove: true, unlockedSlots: TOTAL_SLOTS }))).toBe(true);
+    });
+
+    it('returns true when all boosters are inapplicable but a locked slot remains', () => {
+      expect(hasObservableEscape(fakeSim({ sort: false, remix: false, remove: false, unlockedSlots: TOTAL_SLOTS - 1 }))).toBe(true);
+    });
+  });
+
+  it('unlocking every slot on a fully-parked deadlock level escapes stuck via R9 (no full active slot remains), independent of any booster', () => {
+    // deadlockLevel has exactly 4 vehicles, all already parked after the 4
+    // taps below — unlocking the 3 remaining locked slots leaves 3 EMPTY
+    // active slots (no more lot vehicles exist to fill them), so
+    // isDeadlocked()'s "every active slot occupied" precondition stops
+    // holding and reevaluateEscape() clears stuck on its own. This
+    // documents that reaching a genuine AppStatus 'lost' end-to-end would
+    // additionally require a level shape where slots stay fully occupied
+    // even at TOTAL_SLOTS — the isolated hasObservableEscape unit coverage
+    // above proves app.ts's own decision logic handles that combination
+    // correctly regardless of whether today's fixtures happen to construct
+    // one.
+    const level = deadlockLevel(306);
+    const renderer = createNullRenderer();
+    const app = createApp({ renderer, bridge: 'immediate', levels: [level] });
+    app.loadLevel(level.id);
+    for (let id = 1; id <= 4; id++) app.sim.tap(id);
+    expect(app.status).toBe('stuck');
+
+    app.sim.setUnlockedSlots(TOTAL_SLOTS);
+    expect(app.status).toBe('playing');
+    expect(app.status).not.toBe('lost');
+  });
+});
+
+describe.runIf(LEVELS_JSON_EXISTS)('M3-T5 app.headless — L1..L50 curated catalog sequential replay (AC#1)', () => {
+  it('loads every curated level in order and replays its stored taps to a win', async () => {
+    const { getLevel } = await import('../src/levels/index');
+    const levels = Array.from({ length: 50 }, (_, i) => getLevel(i + 1));
+    const renderer = createNullRenderer();
+    const app = createApp({ renderer, bridge: 'immediate', levels });
+
+    let saveLevel = 1;
+    for (const level of levels) {
+      app.loadLevel(level.id);
+      expect(app.status).toBe('playing');
+      for (const vehicleId of level.taps) {
+        expect(app.sim.tap(vehicleId)).toBe('exited');
+        app.sim.settle();
+      }
+      expect(app.sim.status).toBe('won');
+      expect(app.status).toBe('won');
+      saveLevel++;
+      app.nextLevel();
+    }
+    expect(saveLevel).toBe(51); // one +1 per level cleared, L1..L50
+  });
+});

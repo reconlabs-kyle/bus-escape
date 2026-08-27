@@ -95,6 +95,26 @@ export interface CreateAppOptions {
   levels: LevelData[];
 }
 
+/**
+ * App-owned status (additive, M3-T5) — wraps SimStatus but can additionally
+ * be 'lost', which Sim itself never sets (sim-api.ts's restart() doc note,
+ * AC#4's "패배 확정 소유권"). `app.ts` transitions to 'lost' only when
+ * `sim.status === 'stuck'` AND every escape path it can observe is
+ * exhausted: all 3 `sim.canApplyBooster(kind)` are false AND
+ * `sim.snapshot().unlockedSlots` is already at `rules.TOTAL_SLOTS` (no more
+ * locked slots exist to unlock at all). See app.ts's `evaluateLost` doc
+ * comment for why this — not a real coin-affordability check — is the
+ * chosen proxy for the plan's "코인으로 부스터 구매·잠금 슬롯 해제 모두
+ * 불가": `CreateAppOptions` carries no economy/coin channel (that lives in
+ * ui/economy.ts + ui/save.ts, Wave 4, which read `app.sim` and call
+ * `sim.applyBooster`/`sim.setUnlockedSlots` themselves), so app.ts can only
+ * ever answer "is there ANY sim-observable action left that could possibly
+ * help, even with unlimited coins" — which is exactly what this condition
+ * captures. 'lost' is terminal; `restart()` is the only way back to
+ * 'playing'.
+ */
+export type AppStatus = 'playing' | 'stuck' | 'won' | 'lost';
+
 export interface AppApi {
   loadLevel(id: number): void;
   restart(): void;
@@ -102,6 +122,10 @@ export interface AppApi {
   /** Underlying Sim for the current level — UI (HUD, boosters, slots) reads
    * booster/slot availability from here rather than re-deriving rules. */
   readonly sim: SimApi;
+  readonly status: AppStatus;
+  /** Fires whenever `status` changes (including the loadLevel/restart reset
+   * back to 'playing'). Returns an unsubscribe function. */
+  onStatusChange(cb: (status: AppStatus) => void): () => void;
 }
 
 /** `createApp(opts)` shape — declared as a function type (not implemented
