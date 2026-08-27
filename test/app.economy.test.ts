@@ -295,7 +295,7 @@ describe('createApp — economy adapter wiring', () => {
       expect(app.status).toBe('stuck');
     });
 
-    it('on sim-level success, the owned charge IS consumed, persisted, and status recovers to playing', () => {
+    it('on sim-level success, the owned charge IS consumed, persisted, and status recovers (D1: through to won, since useBooster now auto-settle()s)', () => {
       const storage = new MemoryStorage();
       const store = createSaveStore(storage);
       store.save({ v: 1, level: 1, coins: 0, boosters: { sort: 0, remix: 1, remove: 0 }, unlockedSlots: FREE_SLOTS });
@@ -307,7 +307,16 @@ describe('createApp — economy adapter wiring', () => {
       expect(app.useBooster('remix')).toBe(true);
       expect(app.saveData.boosters.remix).toBe(before.boosters.remix - 1);
       expect(store.load().boosters.remix).toBe(before.boosters.remix - 1); // persisted
-      expect(app.status).toBe('playing');
+      // deadlockLevel's queue length (== vehicleCount) never exceeds the
+      // parked vehicles' combined capacity, and every vehicle is already
+      // parked (driveToStuck taps them all) — so a remix that resolves the
+      // color mismatch necessarily drains the ENTIRE queue in one settle()
+      // pass (D1 fix: useBooster now calls settle() automatically after a
+      // successful application, matching the real game path). 'playing'-
+      // only recovery (escape without an immediate win) is covered by the
+      // slot-unlock R9 tests below, where unlocking an empty slot can't
+      // itself board anyone.
+      expect(app.status).toBe('won');
     });
 
     it('routes through the SAME accounting when called via app.sim.applyBooster directly (input.ts\'s remove-tap path)', () => {
@@ -393,10 +402,7 @@ describe('createApp — economy adapter wiring', () => {
       let changeCount = 0;
       app.onSaveDataChange(() => changeCount++);
 
-      for (const vehicleId of taps) {
-        app.sim.tap(vehicleId);
-        app.sim.settle();
-      }
+      for (const vehicleId of taps) app.sim.tap(vehicleId); // D1: tap() alone auto-settles
       expect(app.status).toBe('won');
       expect(app.saveData.coins).toBe(levelReward(level.difficulty));
       expect(store.load().coins).toBe(levelReward(level.difficulty));

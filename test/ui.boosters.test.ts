@@ -26,18 +26,41 @@ class MemoryStorage implements StorageLike {
   }
 }
 
-/** One car (color 0), queue entirely color 0 — tapping (without settling)
- * parks the car and leaves the queue non-empty, giving a 'playing' state
- * where sort/remix are BOTH structurally true (a parked color matches the
- * queue) while remove is false (no lot vehicles left). Before any tap,
- * it's the reverse: remove is true (an untapped lot vehicle exists) while
- * sort/remix are false (nothing parked yet to sort/remix). */
+/**
+ * Two cars: id 1 color 0 (tapped in most tests below), id 2 color 2 (left
+ * untapped, still in the lot). Queue FRONT is color 2 (matching only the
+ * UNTAPPED car, not the one that gets parked — so FIFO boarding is blocked
+ * per rule 5: "선두가 못 타면 전원 대기") followed by three color-0 entries
+ * that match car 1.
+ *
+ * Tapping car 1 parks it — since D1's fix, `tap()` now auto-`settle()`s
+ * immediately afterward (matching the real game path), but the front's
+ * color-2 mismatch means settle() boards NOBODY despite car 1 sharing a
+ * color with the later queue entries — exactly what's needed so this
+ * fixture stays in 'playing' with sort/remix BOTH structurally true
+ * (hasSortableMatch scans the WHOLE queue, not just the front) instead of
+ * draining straight to 'won' the way a front-matching single-vehicle queue
+ * would. Car 2 also matters for `sort`'s actual application to succeed, not
+ * just be structurally applicable: sort reorders the queue to
+ * [0,0,0,2] and the booster only commits if THAT reordering solver-verifies
+ * as winnable — with only car 1 in the level, the trailing color-2 entry
+ * would be permanently unsatisfiable (no vehicle left to ever provide that
+ * color) and sort would correctly be REJECTED despite canApplyBooster
+ * reporting true; car 2 (still tappable) gives the verifier an actual
+ * winning continuation (tap car 2 once the color-2 entry reaches the
+ * front), so sort genuinely succeeds. remove is true before any tap (2 lot
+ * vehicles) and stays true after tapping only car 1 (car 2 remains
+ * untapped).
+ */
 function boardingLevel(id: number): LevelData {
   return {
     id,
-    grid: { w: 2, h: 2 },
-    vehicles: [{ id: 1, kind: 'car', color: 0, dir: 'N', anchor: [0, 1] }],
-    queue: [0, 0, 0, 0],
+    grid: { w: 3, h: 2 },
+    vehicles: [
+      { id: 1, kind: 'car', color: 0, dir: 'N', anchor: [0, 1] },
+      { id: 2, kind: 'car', color: 2, dir: 'N', anchor: [1, 1] },
+    ],
+    queue: [2, 0, 0, 0],
     freeSlots: 4,
     difficulty: 1,
   };

@@ -71,10 +71,7 @@ describe('ui/modals.ts — win modal', () => {
     app.loadLevel(first.level.id);
     const modals = createModals({ root: shell, app, isLastCuratedLevel: () => false, onEnterEndless: () => {} });
 
-    for (const vehicleId of first.taps) {
-      app.sim.tap(vehicleId);
-      app.sim.settle();
-    }
+    for (const vehicleId of first.taps) app.sim.tap(vehicleId); // D1: tap() alone auto-settles
     expect(app.status).toBe('won');
 
     const rewardEl = shell.querySelector('[data-role="win-reward"]');
@@ -117,8 +114,7 @@ describe('ui/modals.ts — win modal', () => {
       onEnterEndless: () => enteredEndless++,
     });
 
-    app.sim.tap(1);
-    app.sim.settle();
+    app.sim.tap(1); // D1: auto-settles — no manual .settle() needed
     expect(app.status).toBe('won');
 
     expect(shell.querySelector('[data-role="win-next-level"]')).toBeNull();

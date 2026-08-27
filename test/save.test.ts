@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createSaveStore, defaultSaveData, SAVE_KEY, type StorageLike } from '../src/ui/save';
-import { FREE_SLOTS } from '../src/core/rules';
+import { FREE_SLOTS, TOTAL_SLOTS } from '../src/core/rules';
 import type { SaveData } from '../src/core/types';
 
 /** In-memory StorageLike fake — deliberately not `localStorage`/jsdom, so
@@ -113,6 +113,94 @@ describe('save store', () => {
     );
     const store = createSaveStore(storage);
     expect(store.load()).toEqual(defaultSaveData());
+  });
+
+  // LOW-1 hardening (Wave 4 verification round): out-of-range numeric
+  // fields must be rejected exactly like any other corruption, not merely
+  // type-checked. Concrete exploits this closes: unlockedSlots: -1
+  // permanently soft-bricked slot lookups; unlockedSlots: 1e9 caused an
+  // out-of-bounds TypeError deep in sim.ts's slot array indexing.
+  it('recovers to default save data when unlockedSlots is below FREE_SLOTS', () => {
+    storage.setRaw(
+      SAVE_KEY,
+      JSON.stringify({ v: 1, level: 1, coins: 0, boosters: { sort: 0, remix: 0, remove: 0 }, unlockedSlots: FREE_SLOTS - 1 }),
+    );
+    expect(createSaveStore(storage).load()).toEqual(defaultSaveData());
+  });
+
+  it('recovers to default save data when unlockedSlots is negative', () => {
+    storage.setRaw(
+      SAVE_KEY,
+      JSON.stringify({ v: 1, level: 1, coins: 0, boosters: { sort: 0, remix: 0, remove: 0 }, unlockedSlots: -1 }),
+    );
+    expect(createSaveStore(storage).load()).toEqual(defaultSaveData());
+  });
+
+  it('recovers to default save data when unlockedSlots exceeds TOTAL_SLOTS', () => {
+    storage.setRaw(
+      SAVE_KEY,
+      JSON.stringify({ v: 1, level: 1, coins: 0, boosters: { sort: 0, remix: 0, remove: 0 }, unlockedSlots: 1_000_000_000 }),
+    );
+    expect(createSaveStore(storage).load()).toEqual(defaultSaveData());
+  });
+
+  it('recovers to default save data when unlockedSlots is a non-integer within range', () => {
+    storage.setRaw(
+      SAVE_KEY,
+      JSON.stringify({ v: 1, level: 1, coins: 0, boosters: { sort: 0, remix: 0, remove: 0 }, unlockedSlots: FREE_SLOTS + 0.5 }),
+    );
+    expect(createSaveStore(storage).load()).toEqual(defaultSaveData());
+  });
+
+  it('recovers to default save data when coins is negative', () => {
+    storage.setRaw(
+      SAVE_KEY,
+      JSON.stringify({ v: 1, level: 1, coins: -1, boosters: { sort: 0, remix: 0, remove: 0 }, unlockedSlots: FREE_SLOTS }),
+    );
+    expect(createSaveStore(storage).load()).toEqual(defaultSaveData());
+  });
+
+  it('recovers to default save data when coins is a non-integer', () => {
+    storage.setRaw(
+      SAVE_KEY,
+      JSON.stringify({ v: 1, level: 1, coins: 12.5, boosters: { sort: 0, remix: 0, remove: 0 }, unlockedSlots: FREE_SLOTS }),
+    );
+    expect(createSaveStore(storage).load()).toEqual(defaultSaveData());
+  });
+
+  it('recovers to default save data when level is 0 or negative', () => {
+    storage.setRaw(
+      SAVE_KEY,
+      JSON.stringify({ v: 1, level: 0, coins: 0, boosters: { sort: 0, remix: 0, remove: 0 }, unlockedSlots: FREE_SLOTS }),
+    );
+    expect(createSaveStore(storage).load()).toEqual(defaultSaveData());
+  });
+
+  it('recovers to default save data when a booster count is negative or non-integer', () => {
+    storage.setRaw(
+      SAVE_KEY,
+      JSON.stringify({ v: 1, level: 1, coins: 0, boosters: { sort: -1, remix: 0, remove: 0 }, unlockedSlots: FREE_SLOTS }),
+    );
+    expect(createSaveStore(storage).load()).toEqual(defaultSaveData());
+
+    storage.setRaw(
+      SAVE_KEY,
+      JSON.stringify({ v: 1, level: 1, coins: 0, boosters: { sort: 0, remix: 1.5, remove: 0 }, unlockedSlots: FREE_SLOTS }),
+    );
+    expect(createSaveStore(storage).load()).toEqual(defaultSaveData());
+  });
+
+  it('accepts a well-formed save at every boundary value (FREE_SLOTS and TOTAL_SLOTS)', () => {
+    const atFreeSlots: SaveData = { v: 1, level: 1, coins: 0, boosters: { sort: 0, remix: 0, remove: 0 }, unlockedSlots: FREE_SLOTS };
+    const store1 = createSaveStore(storage);
+    store1.save(atFreeSlots);
+    expect(store1.load()).toEqual(atFreeSlots);
+
+    const storage2 = new MemoryStorage();
+    const atTotalSlots: SaveData = { v: 1, level: 1, coins: 0, boosters: { sort: 0, remix: 0, remove: 0 }, unlockedSlots: TOTAL_SLOTS };
+    const store2 = createSaveStore(storage2);
+    store2.save(atTotalSlots);
+    expect(store2.load()).toEqual(atTotalSlots);
   });
 
   it('does not propagate a storage.setItem failure', () => {

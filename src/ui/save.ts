@@ -6,7 +6,7 @@
 // exception to the caller — it silently falls back to a fresh default save.
 
 import { INITIAL_BOOSTERS, INITIAL_COINS } from '../core/tuning';
-import { FREE_SLOTS } from '../core/rules';
+import { FREE_SLOTS, TOTAL_SLOTS } from '../core/rules';
 import type { SaveData } from '../core/types';
 
 /** Minimal storage shape the store depends on — satisfied by `localStorage`
@@ -45,20 +45,41 @@ export function defaultSaveData(): SaveData {
   };
 }
 
+/** Non-negative integer check for a value already narrowed to `unknown` —
+ * shared by every counter field below (coins/boosters), all of which must
+ * reject fractional/negative/non-finite values, not just "is a number". */
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+/**
+ * Security hardening (LOW-1, Wave 4 verification round): a corrupt or
+ * hand-edited localStorage value that merely satisfied `typeof === 'number'`
+ * used to pass validation even when wildly out of range — an
+ * `unlockedSlots` of -1 permanently soft-bricked slot lookups (rules.ts's
+ * slot-index math assumes `FREE_SLOTS..TOTAL_SLOTS`), and one of 1e9 caused
+ * an out-of-bounds TypeError deep in sim.ts's slot array indexing. Every
+ * numeric field is now range- AND integer-checked, not just finite-checked
+ * — an out-of-range value is treated exactly like any other corruption
+ * (falls back to `defaultSaveData()`, see `load()`'s doc comment).
+ */
 function isValidSaveData(value: unknown): value is SaveData {
   if (typeof value !== 'object' || value === null) return false;
   const obj = value as Record<string, unknown>;
   if (obj.v !== 1) return false;
-  if (typeof obj.level !== 'number' || !Number.isFinite(obj.level)) return false;
-  if (typeof obj.coins !== 'number' || !Number.isFinite(obj.coins)) return false;
-  if (typeof obj.unlockedSlots !== 'number' || !Number.isFinite(obj.unlockedSlots)) return false;
+  if (typeof obj.level !== 'number' || !Number.isInteger(obj.level) || obj.level < 1) return false;
+  if (!isNonNegativeInt(obj.coins)) return false;
+  if (
+    typeof obj.unlockedSlots !== 'number' ||
+    !Number.isInteger(obj.unlockedSlots) ||
+    obj.unlockedSlots < FREE_SLOTS ||
+    obj.unlockedSlots > TOTAL_SLOTS
+  ) {
+    return false;
+  }
   if (typeof obj.boosters !== 'object' || obj.boosters === null) return false;
   const boosters = obj.boosters as Record<string, unknown>;
-  return (
-    typeof boosters.sort === 'number' &&
-    typeof boosters.remix === 'number' &&
-    typeof boosters.remove === 'number'
-  );
+  return isNonNegativeInt(boosters.sort) && isNonNegativeInt(boosters.remix) && isNonNegativeInt(boosters.remove);
 }
 
 /**

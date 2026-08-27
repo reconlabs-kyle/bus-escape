@@ -57,10 +57,14 @@ describe('M3-T5 app.headless — generated-level e2e (tap -> park -> board -> de
     expect(app.status).toBe('playing');
     expect(renderer.calls.some((c) => c.method === 'loadLevel')).toBe(true);
 
+    // D1 regression coverage: no manual .settle() call here — app.sim.tap()
+    // must auto-settle on its own (wrapSimWithEconomy's proxy) for this to
+    // ever reach 'won', exactly like the real game path (main.ts ->
+    // input.ts -> sim.tap()) does. A manual settle() call here would mask
+    // a regression of the D1 fix rather than prove it's still in place.
     for (const vehicleId of taps) {
       const result = app.sim.tap(vehicleId);
       expect(result).toBe('exited');
-      app.sim.settle();
     }
 
     expect(app.sim.status).toBe('won');
@@ -78,10 +82,7 @@ describe('M3-T5 app.headless — generated-level e2e (tap -> park -> board -> de
     const app = createApp({ renderer, bridge: 'immediate', levels: [level] });
     app.loadLevel(level.id);
 
-    for (const vehicleId of taps) {
-      app.sim.tap(vehicleId);
-      app.sim.settle();
-    }
+    for (const vehicleId of taps) app.sim.tap(vehicleId); // D1: tap() alone auto-settles
     expect(app.status).toBe('won');
 
     app.restart();
@@ -113,7 +114,7 @@ describe('M3-T5 app.headless — deadlock -> stuck -> lost determination', () =>
     expect(app.sim.canApplyBooster('remix')).toBe(true);
   });
 
-  it('applying a booster from a stuck state carries app.status back to playing (부스터 경유 흐름)', () => {
+  it('applying a booster from a stuck state carries app.status forward (부스터 경유 흐름) — through to won here, since D1\'s auto-settle drains this fixture\'s whole queue in one pass', () => {
     const level = deadlockLevel(304);
     const renderer = createNullRenderer();
     const app = createApp({ renderer, bridge: 'immediate', levels: [level] });
@@ -124,8 +125,15 @@ describe('M3-T5 app.headless — deadlock -> stuck -> lost determination', () =>
 
     const applied = app.sim.applyBooster('remix', undefined, { policies: 'greedyFirst', maxSolves: 30, maxMs: 100000 });
     expect(applied).toBe(true);
-    expect(app.sim.status).toBe('playing');
-    expect(app.status).toBe('playing');
+    // D1 fix: app.sim.applyBooster (routed through wrapSimWithEconomy's
+    // apply -> tryUseBooster) now calls settle() automatically on success,
+    // matching the real game path (main.ts -> input.ts -> sim.tap()/
+    // applyBooster() never called it before, so real play never boarded
+    // anyone). deadlockLevel's queue length never exceeds the parked
+    // vehicles' combined capacity and every vehicle is already parked, so
+    // the drain reaches 'won' directly rather than pausing at 'playing'.
+    expect(app.sim.status).toBe('won');
+    expect(app.status).toBe('won');
   });
 
   it('restart() also recovers app.status from stuck back to playing', () => {
@@ -230,13 +238,22 @@ describe.runIf(LEVELS_JSON_EXISTS)('M3-T5 app.headless — L1..L50 curated catal
     const renderer = createNullRenderer();
     const app = createApp({ renderer, bridge: 'immediate', levels });
 
+    // D1 regression coverage (Critical, Wave 4 verification round): no
+    // manual .settle() call anywhere in this loop — the real game path
+    // (main.ts -> game/input.ts -> sim.tap()) never called step()/settle()
+    // on its own, so real play never boarded a single passenger despite
+    // every headless test up to this point calling app.sim.settle()
+    // manually right after tap(), which is exactly what let the defect
+    // ship unnoticed. app.sim.tap() must auto-settle by itself
+    // (app.ts's wrapSimWithEconomy proxy) for all 50 curated levels to
+    // reach 'won' here — this is the single most direct assertion that the
+    // fix actually matches the real game's call pattern.
     let saveLevel = 1;
     for (const level of levels) {
       app.loadLevel(level.id);
       expect(app.status).toBe('playing');
       for (const vehicleId of level.taps) {
         expect(app.sim.tap(vehicleId)).toBe('exited');
-        app.sim.settle();
       }
       expect(app.sim.status).toBe('won');
       expect(app.status).toBe('won');

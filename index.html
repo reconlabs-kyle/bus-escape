@@ -7,6 +7,19 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover, user-scalable=no"
     />
     <meta name="theme-color" content="#c5d1e3" />
+    <!--
+      INFO-1 (Wave 4 verification round): the game has no server, no
+      network fetch, no third-party script, and no user-supplied HTML —
+      this CSP is a defense-in-depth backstop against a future dependency
+      introducing one by accident, not a fix for a live vulnerability.
+      worker-src 'self' allows src/levels/endless.worker.ts's same-origin
+      Web Worker; style-src's 'unsafe-inline' covers both this file's own
+      inline <style> block above and Vite's CSS output.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'"
+    />
     <title>Bus Escape: Traffic Jam</title>
     <style>
       html,

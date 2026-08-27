@@ -158,8 +158,27 @@ export interface AppApi {
    * booster/slot availability from here rather than re-deriving rules. */
   readonly sim: SimApi;
   readonly status: AppStatus;
-  /** Fires whenever `status` changes (including the loadLevel/restart reset
-   * back to 'playing'). Returns an unsubscribe function. */
+  /**
+   * Fires whenever `status` changes (including the loadLevel/restart reset
+   * back to 'playing'). Returns an unsubscribe function.
+   *
+   * REENTRANCY CONTRACT (found in the Wave 4 verification round — the true
+   * cause of an intermittent GSAP `RangeError` traced back to this, NOT to
+   * game/bridge.ts or game/anim.ts, which are correct as written and must
+   * not be changed to work around it): this callback — and `onSimEvent`'s,
+   * and effectively `onSaveDataChange`'s/`onLevelChange`'s too, since all
+   * four fire from the same call chain — executes SYNCHRONOUSLY, nested
+   * inside `Sim`'s own `emit()` call stack (tap()/step()/settle()/
+   * applyBooster()/setUnlockedSlots() -> onEvent -> refreshStatus() ->
+   * these listeners, all still on the stack). A listener that synchronously
+   * calls `restart()` or `loadLevel(id)` from within this callback
+   * reenters that same in-progress Sim mutation — `bridge.clear()`
+   * mid-emit kills timelines and bumps `epoch` while a caller further up
+   * the stack is still iterating/emitting from the OLD instance, which is
+   * what produced the RangeError. Defer any such call with a macrotask
+   * (`setTimeout(() => app.restart(), 0)`), never call it directly from
+   * inside a listener.
+   */
   onStatusChange(cb: (status: AppStatus) => void): () => void;
   /**
    * Delegates to the internally-owned InputController's remove-booster
@@ -183,7 +202,9 @@ export interface AppApi {
    * depending on whether an economy adapter happens to be wired up. */
   readonly saveData: SaveData;
   /** Fires whenever `saveData` changes (purchase, use, slot unlock, level
-   * reward) — the economy analogue of `onStatusChange`. */
+   * reward) — the economy analogue of `onStatusChange`. Same REENTRANCY
+   * CONTRACT as `onStatusChange` applies (see its doc comment): this fires
+   * synchronously from within the same Sim `emit()` stack. */
   onSaveDataChange(cb: (data: SaveData) => void): () => void;
   /** Buys one charge of `kind` (ui/economy.ts's `purchaseBooster`) and
    * persists. Returns `false`, with `saveData` byte-for-byte unchanged, on
@@ -223,6 +244,11 @@ export interface AppApi {
    * counter's DOM text must match `snapshot().remaining` immediately after
    * each `passengerBoarded`). NOT reset across `loadLevel()`/`restart()` —
    * the same listener keeps firing for whichever level is current.
+   *
+   * Same REENTRANCY CONTRACT as `onStatusChange` applies (see its doc
+   * comment) — this is, in fact, THE listener most directly nested inside
+   * Sim's own `emit()` call: never call `restart()`/`loadLevel()`
+   * synchronously from here.
    */
   onSimEvent(cb: (emission: SimEmission) => void): () => void;
   /**
@@ -235,6 +261,12 @@ export interface AppApi {
    * restart (e.g. `ui/hud.ts`'s remaining-passenger counter, which would
    * otherwise still show the PREVIOUS level's count until the player's
    * first tap) should resync here.
+   *
+   * Fires from inside `loadLevel()`/`restart()`'s own body (after their
+   * internal `refreshStatus()` call) — the same REENTRANCY CONTRACT as
+   * `onStatusChange` applies: a listener that synchronously calls
+   * `restart()`/`loadLevel()` again from here reenters the very call
+   * still unwinding on the stack.
    */
   onLevelChange(cb: () => void): () => void;
 }

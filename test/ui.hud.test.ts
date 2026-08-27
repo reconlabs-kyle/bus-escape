@@ -72,15 +72,30 @@ describe('ui/hud.ts — live bindings', () => {
     const signage = shell.querySelector('[data-role="remaining-signage"]')!;
     expect(signage.textContent).toBe('4명 남음');
 
+    // D1 fix (app.ts's wrapSimWithEconomy proxy): tap() now auto-settle()s
+    // immediately afterward — matching the real game path (main.ts ->
+    // input.ts -> sim.tap()), which never called settle() on its own before
+    // and so never boarded a single passenger in actual play. That means a
+    // single tap() on this fixture (1 car, capacity == queue length) now
+    // drains the WHOLE queue synchronously in one call, not just parks the
+    // vehicle — captured here via onSimEvent so the assertion still proves
+    // the signage tracks each individual passengerBoarded as it happens,
+    // not merely the end state.
+    const observedAtEachEvent: string[] = [];
+    const unsubscribe = app.onSimEvent(() => observedAtEachEvent.push(signage.textContent ?? ''));
+
     expect(app.sim.tap(1)).toBe('exited');
-    expect(signage.textContent).toBe('4명 남음'); // parking alone doesn't board anyone
+    expect(signage.textContent).toBe('0명 남음');
 
-    for (const expected of [3, 2, 1, 0]) {
-      app.sim.step();
-      expect(app.sim.snapshot().remaining).toBe(expected);
-      expect(signage.textContent).toBe(`${expected}명 남음`);
-    }
+    // Dedupe consecutive repeats (vehicleExited/vehicleParked don't change
+    // the count; vehicleDeparted/win after the last boarding stay at 0) to
+    // isolate the actual sequence of DISTINCT values the signage passed
+    // through — proving it counted down one at a time, in lockstep with
+    // each passengerBoarded, during that single synchronous tap() call.
+    const distinctSequence = observedAtEachEvent.filter((value, i) => value !== observedAtEachEvent[i - 1]);
+    expect(distinctSequence).toEqual(['4명 남음', '3명 남음', '2명 남음', '1명 남음', '0명 남음']);
 
+    unsubscribe();
     hud.dispose();
     shell.remove();
   });
@@ -111,8 +126,7 @@ describe('ui/hud.ts — live bindings', () => {
     app.loadLevel(level.id);
     const hud = createHud({ root: shell, app });
 
-    app.sim.tap(1);
-    app.sim.settle();
+    app.sim.tap(1); // D1: auto-settles — no manual .settle() needed
     const signage = shell.querySelector('[data-role="remaining-signage"]')!;
     expect(signage.textContent).toBe('0명 남음');
 
