@@ -92,9 +92,16 @@ function orderCandidates(
   gridSpec: MaskGrid,
   rng: RngLike | undefined,
 ): VehicleRuntime[] {
-  const byIdAsc = (a: VehicleRuntime, b: VehicleRuntime): number => a.id - b.id;
+  // Tie-break by id DESCENDING: generator.ts assigns ids in insertion
+  // order, and the reverse-insertion witness escape order is exactly
+  // highest-id-first (see generator.ts's module header) — preferring
+  // higher ids among otherwise-equal candidates biases every policy toward
+  // that witness structure without requiring any policy to know it
+  // explicitly, which matters a great deal once puzzles get large/dense
+  // enough that "any" valid ordering stops being easy to stumble onto.
+  const tieBreak = (a: VehicleRuntime, b: VehicleRuntime): number => b.id - a.id;
   const sortedBy = (key: (v: VehicleRuntime) => number): VehicleRuntime[] =>
-    [...candidates].sort((a, b) => key(a) - key(b) || byIdAsc(a, b));
+    [...candidates].sort((a, b) => key(a) - key(b) || tieBreak(a, b));
 
   switch (policy) {
     case 'greedy': {
@@ -165,13 +172,22 @@ export function solveFromSim(
     pressureSamples++;
   };
 
+  // Sampled after every individual step(), not just once per tap: queue
+  // shuffling/color count change how much boarding happens *within* a
+  // settle() cascade (spec T4's "슬롯 압박도" is the average occupied-slot
+  // count across the whole simulation), and a single post-cascade sample
+  // would have discarded that shape.
+  const settleWithSampling = (): void => {
+    while (sim.step()) recordPressure();
+  };
+
   // A scratch sim built from an arbitrary mid-game state (booster
   // reverification, sim.ts's buildCandidateSim) can start with vehicles
   // already parked and immediately boardable — settle() before the very
   // first tap decision so that progress possible without any new tap isn't
   // missed (a fresh from-LevelData sim has nothing parked yet, so this is a
   // harmless no-op there).
-  sim.settle();
+  settleWithSampling();
 
   while (steps < maxSteps) {
     const snap = sim.snapshot();
@@ -204,12 +220,12 @@ export function solveFromSim(
       if (result === 'exited') {
         taps.push(v.id);
         tapped = true;
-        sim.settle();
+        recordPressure();
+        settleWithSampling();
         break;
       }
     }
     steps++;
-    recordPressure();
     if (!tapped) {
       return {
         won: false,

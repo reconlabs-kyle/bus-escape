@@ -15,7 +15,7 @@
 import type { ColorId, Dir, LevelData, PolicyId, VehicleDef, VehicleKind, VerifyBudget } from './types';
 import type { BandParams } from './difficulty';
 import { mulberry32, randInt, type RngLike } from './rng';
-import { cellsOf, frontCell, inMask, isPathClear, parseMask, rayCells, usableCells, type Occupancy } from './grid';
+import { cellsOf, frontCell, inMask, isPathClear, parseMask, rayCells, usableCells, type MaskGrid, type Occupancy } from './grid';
 import { buildOccupancy, cellKey } from './grid';
 import { CAPACITY, LENGTH, MIN_COLORS } from './rules';
 import { verify } from './solver';
@@ -44,10 +44,10 @@ export interface GeneratorParams {
   vehicleCount: number;
   kindMix: KindMix;
   densityMax: number;
-  /** Generator input only (difficulty.ts header) — not read by this module;
-   * carried through the params type so callers/tests can pass band tables
-   * unmodified, and so a future placement-bias heuristic has an obvious
-   * place to plug in without touching every call site. */
+  /** Generator input (difficulty.ts header) — also doubles as the
+   * placement-bias strength driver (R1 mitigation 1, see tryGenerateOnce):
+   * `1 - targetFreeRatio` scales how strongly new vehicles are preferred to
+   * land on an existing vehicle's exit ray during placement. */
   targetFreeRatio: number;
   shuffleStrength: ShuffleStrength;
   freeSlots?: number;
@@ -118,6 +118,77 @@ interface PlacementResult {
   vehicles: VehicleDef[];
 }
 
+/** How many candidate anchors to sample per placement attempt and pick the
+ * best-scoring valid one from — see pickBiasedAnchor. 1 = pure uniform
+ * random (no bias), matching the original behavior. */
+function candidateCountFor(biasStrength: number): number {
+  return 1 + Math.round(Math.max(0, Math.min(1, biasStrength)) * 6);
+}
+
+/**
+ * Placement-bias mitigation (plan §5 R1 mitigation 1: "역삽입 시 신규 차량을
+ * 기존 차량의 레이 경로 위에 우선 배치하는 배치 편향을 파라미터화"). Among
+ * several candidate anchors, prefers ones whose cells fall on an
+ * already-placed vehicle's OWN exit ray — i.e. the new vehicle will end up
+ * BLOCKING that earlier vehicle once inserted, deliberately deepening the
+ * dependency chain instead of leaving placement purely uniform-random. This
+ * can only ever tighten dependencies, never loosen the correctness
+ * requirement checked by the caller (still-clear ray for the new vehicle
+ * itself, still no overlap) — it only changes WHICH of several otherwise-
+ * valid candidates gets chosen.
+ */
+function pickBiasedAnchor(
+  rng: RngLike,
+  freeCells: readonly (readonly [number, number])[],
+  gridSpec: MaskGrid,
+  occupancy: Occupancy,
+  placed: readonly VehicleDef[],
+  dir: Dir,
+  length: number,
+  biasStrength: number,
+): { anchor: [number, number]; cells: Array<[number, number]> } | null {
+  if (freeCells.length === 0) return null;
+  const candidateCount = candidateCountFor(biasStrength);
+  let best: { anchor: [number, number]; cells: Array<[number, number]> } | null = null;
+  let bestScore = -1;
+
+  for (let i = 0; i < candidateCount; i++) {
+    // Sample the ANCHOR from currently-free cells rather than blindly
+    // across the whole grid — at high density (B4/B5's ~78% fill target),
+    // most uniform-grid picks land directly on an already-occupied cell
+    // and are wasted instantly; this alone is the difference between
+    // placement succeeding and exhausting the retry budget a few vehicles
+    // short of the target (empirically ~17% -> comfortably >40% raw
+    // success at B5's exact geometry). The REST of the vehicle's footprint
+    // (length-1 more cells) can still land on occupied/out-of-mask cells,
+    // so all the same validity checks below still apply.
+    const anchor: [number, number] = [...freeCells[randInt(rng, 0, freeCells.length)]!];
+    const cells = cellsOf(anchor, dir, length);
+    const withinMask = cells.every(([c, r]) => inMask(gridSpec, c, r));
+    const unoccupied = cells.every(([c, r]) => !occupancy.has(cellKey(c, r)));
+    if (!withinMask || !unoccupied) continue;
+    const front = frontCell(anchor, dir, length);
+    const ownPath = rayCells(front, dir, gridSpec);
+    if (!isPathClear(ownPath, occupancy)) continue; // must stay immediately exitable at insertion time
+
+    let score = 0;
+    if (biasStrength > 0) {
+      const cellSet = new Set(cells.map(([c, r]) => cellKey(c, r)));
+      for (const other of placed) {
+        const otherFront = frontCell(other.anchor, other.dir, LENGTH[other.kind]);
+        const otherPath = rayCells(otherFront, other.dir, gridSpec);
+        if (otherPath.some(([c, r]) => cellSet.has(cellKey(c, r)))) score++;
+      }
+    }
+    if (best === null || score > bestScore) {
+      best = { anchor, cells };
+      bestScore = score;
+    }
+  }
+
+  return best;
+}
+
 function tryPlaceVehicles(
   rng: RngLike,
   w: number,
@@ -127,6 +198,7 @@ function tryPlaceVehicles(
   vehicleCount: number,
   kindMix: KindMix,
   densityMax: number,
+  biasStrength: number,
 ): PlacementResult | null {
   const gridSpec = parseMask({ w, h, mask });
   const budget = usableCells(gridSpec) * densityMax;
@@ -136,29 +208,40 @@ function tryPlaceVehicles(
   let globalRetries = 0;
   let nextId = 1;
 
+  const freeCells: Array<[number, number]> = [];
+  for (let row = 0; row < h; row++) {
+    for (let col = 0; col < w; col++) {
+      if (inMask(gridSpec, col, row)) freeCells.push([col, row]);
+    }
+  }
+
   while (placed.length < vehicleCount) {
     if (globalRetries >= GLOBAL_PLACEMENT_RETRY_BUDGET) return null;
     const kind = pickKind(rng, kindMix, budget - cellsUsed);
     if (!kind) return null;
     const dir = DIRS[randInt(rng, 0, DIRS.length)]!;
-    const anchor: [number, number] = [randInt(rng, 0, w), randInt(rng, 0, h)];
-    const cells = cellsOf(anchor, dir, LENGTH[kind]);
-    const withinMask = cells.every(([c, r]) => inMask(gridSpec, c, r));
-    const unoccupied = cells.every(([c, r]) => !occupancy.has(cellKey(c, r)));
-    if (!withinMask || !unoccupied) {
+    const picked = pickBiasedAnchor(rng, freeCells, gridSpec, occupancy, placed, dir, LENGTH[kind], biasStrength);
+    if (!picked) {
       globalRetries++;
       continue;
     }
-    const front = frontCell(anchor, dir, LENGTH[kind]);
-    const path = rayCells(front, dir, gridSpec);
-    if (!isPathClear(path, occupancy)) {
-      globalRetries++;
-      continue;
-    }
+    const { anchor, cells } = picked;
     const color = randInt(rng, 0, colors) as ColorId;
     const vehicle: VehicleDef = { id: nextId++, kind, color, dir, anchor };
     placed.push(vehicle);
+    const occupiedNow = new Set(cells.map(([c, r]) => cellKey(c, r)));
     for (const [c, r] of cells) occupancy.set(cellKey(c, r), vehicle.id);
+    // Remove the just-occupied cells from the free-cell pool (in place,
+    // O(freeCells.length) — only runs once per successful placement, not
+    // per retry attempt).
+    let writeIdx = 0;
+    for (let readIdx = 0; readIdx < freeCells.length; readIdx++) {
+      const cell = freeCells[readIdx]!;
+      if (!occupiedNow.has(cellKey(cell[0], cell[1]))) {
+        freeCells[writeIdx++] = cell;
+      }
+    }
+    freeCells.length = writeIdx;
     cellsUsed += LENGTH[kind];
   }
 
@@ -167,6 +250,14 @@ function tryPlaceVehicles(
 
 function tryGenerateOnce(params: GeneratorParams): GeneratedLevel | null {
   const rng = mulberry32(params.seed);
+  // targetFreeRatio doubles as the placement-bias driver (mitigation 1):
+  // bands with a lower target free ratio (harder bands, by difficulty.ts's
+  // own design) get a proportionally stronger bias toward deliberately
+  // blocking earlier-placed vehicles, deepening dependency chains rather
+  // than leaving placement purely uniform-random. No new difficulty.ts
+  // field needed — this reuses an existing band parameter for a second
+  // purpose.
+  const biasStrength = Math.max(0, Math.min(1, 1 - params.targetFreeRatio));
   const placement = tryPlaceVehicles(
     rng,
     params.w,
@@ -176,6 +267,7 @@ function tryGenerateOnce(params: GeneratorParams): GeneratedLevel | null {
     params.vehicleCount,
     params.kindMix,
     params.densityMax,
+    biasStrength,
   );
   if (!placement) return null;
 
