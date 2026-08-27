@@ -80,20 +80,17 @@ function main(): void {
   const backend = detectBackend(canvas);
   const frames = new FrameTimeRingBuffer(4000);
 
-  // Paced, NOT a tight synchronous loop: firing all ~40 of a B5 level's
-  // taps back to back within a single JS tick reproducibly crashes GSAP's
-  // timeline insertion under bridge:'animated' ("Maximum call stack size
-  // exceeded" in gsap.js's _parsePosition2, reached via
-  // src/game/anim.ts:appendExitDrive <- src/game/bridge.ts:handleAnimated
-  // <- src/game/app.ts's Sim.onEvent <- src/core/sim.ts's Sim.emit) —
-  // found while building this harness, reported upstream rather than
-  // patched here (src/game is out of scope for this wave). Real gameplay
-  // never hits this today because game/input.ts's pointer handling is
-  // naturally paced by human reaction time; this harness paces taps at a
-  // fast-but-plausible 60ms cadence (a rapid, still human-plausible tap
-  // rate — well below whatever burst rate was needed to trigger the crash
-  // above) purely to sidestep the same-tick reproduction, not to throttle
-  // for its own sake.
+  // Paced, not a tight synchronous loop. This is a courtesy pacing, NOT a
+  // workaround for a GSAP/bridge defect (an earlier version of this file's
+  // comment here misdiagnosed one — see the corrected note on the
+  // onStatusChange listener below, and reports/acceptance.md §4, for the
+  // real root cause: this harness's own reentrancy, not src/game/bridge.ts
+  // or src/game/anim.ts, which were confirmed correct as written by the
+  // Wave 4 verification round). 60ms/tap keeps the replay visually close
+  // to a fast human tap rate for a realistic-looking measurement window;
+  // firing all ~40 taps in one synchronous burst would still be fine at
+  // the Sim/bridge level on its own (each vehicle gets its own
+  // resource-scoped track), just less representative of real play.
   const TAP_INTERVAL_MS = 60;
 
   function replayToWin(): void {
@@ -109,13 +106,29 @@ function main(): void {
   }
 
   // Keep the scene continuously busy for the whole measurement window:
-  // every win immediately restarts and replays again (real production
-  // restart(), not a scene rebuild) rather than settling into an idle
-  // post-win frame partway through.
+  // every win restarts and replays again (real production restart(), not
+  // a scene rebuild) rather than settling into an idle post-win frame
+  // partway through.
+  //
+  // Deferred via setTimeout(...,0) — REQUIRED, not stylistic — per
+  // renderer-port.ts's AppApi.onStatusChange REENTRANCY CONTRACT
+  // (src/game/renderer-port.ts:175-190): this callback fires synchronously
+  // nested inside Sim's own emit() call stack (tap()/settle() ->
+  // onEvent -> refreshStatus() -> this listener, still all on the stack).
+  // Calling app.restart() directly from in here reenters that in-progress
+  // mutation — bridge.clear() kills timelines and bumps epoch mid-emit
+  // while the OLD tap()/settle() call further up the stack is still
+  // iterating — which is what actually produced the GSAP `RangeError` this
+  // harness hit while it called restart() synchronously here (an earlier
+  // version of this file's comment on the pacing above misattributed that
+  // crash to bridge.ts/anim.ts; Wave 4's verification round traced it to
+  // this reentrancy instead, and bridge.ts/anim.ts needed no change).
   app.onStatusChange((status) => {
     if (status === 'won') {
-      app.restart();
-      replayToWin();
+      setTimeout(() => {
+        app.restart();
+        replayToWin();
+      }, 0);
     }
   });
 
