@@ -45,6 +45,26 @@ function deadlockLevel(id: number): LevelData {
   };
 }
 
+/**
+ * Same as deadlockLevel(), plus one extra same-kind ('car') vehicle (id 5)
+ * whose color (0) matches what the queue needs, left UNTAPPED in the lot —
+ * callers must only tap ids 1..4 to preserve that. EA-3 (Wave 4 round-3
+ * verification, src/core/sim.ts commit 9a3bb11) redefined remix as a
+ * capacity-matched color SWAP between an empty parked vehicle and a
+ * same-kind LOT vehicle; deadlockLevel() alone leaves the lot fully empty
+ * once all 4 are tapped, which gives remix no swap partner
+ * (canApplyBooster('remix') === false) — this fixture is for tests that
+ * specifically need remix to stay structurally usable while stuck.
+ */
+function deadlockLevelWithSwapTarget(id: number): LevelData {
+  const level = deadlockLevel(id);
+  return {
+    ...level,
+    grid: { w: 5, h: 2 },
+    vehicles: [...level.vehicles, { id: 5, kind: 'car', color: 0, dir: 'N', anchor: [4, 1] }],
+  };
+}
+
 describe('M3-T5 app.headless — generated-level e2e (tap -> park -> board -> depart -> win)', () => {
   it('replays a generated level\'s winning tap sequence to a win, driving visuals through the renderer', () => {
     const generated = generateLevel(smallGeneratorParams({ id: 301, seed: 301 }));
@@ -94,33 +114,35 @@ describe('M3-T5 app.headless — generated-level e2e (tap -> park -> board -> de
 
 describe('M3-T5 app.headless — deadlock -> stuck -> lost determination', () => {
   it('a real stuck state does NOT become lost (remix stays structurally available even when sort cannot help)', () => {
-    const level = deadlockLevel(303);
+    const level = deadlockLevelWithSwapTarget(303);
     const renderer = createNullRenderer();
     const app = createApp({ renderer, bridge: 'immediate', levels: [level] });
     app.loadLevel(level.id);
 
-    for (let id = 1; id <= 4; id++) expect(app.sim.tap(id)).toBe('exited');
+    for (let id = 1; id <= 4; id++) expect(app.sim.tap(id)).toBe('exited'); // id 5 (swap target) stays untapped
     expect(app.sim.status).toBe('stuck');
     expect(app.status).toBe('stuck');
     // sim.ts's canApplyBooster('sort') is only true when some queue entry's
     // color matches a currently-parked vehicle (hasSortableMatch) — this
-    // fixture's queue is entirely color 0 while every parked vehicle is
-    // color 1, so sort is correctly inapplicable here (Lane A semantics
-    // fix — sort must never be a no-op "true").
+    // fixture's PARKED vehicles (ids 1-4) are color 1 while the queue is
+    // entirely color 0, so sort is correctly inapplicable here (Lane A
+    // semantics fix — sort must never be a no-op "true"). Vehicle 5's color
+    // 0 doesn't help sort either — it's still in the lot, not parked.
     expect(app.sim.canApplyBooster('sort')).toBe(false);
-    // remix stays available (there are parked vehicles to recolor), which is
-    // exactly why hasObservableEscape — and therefore app.status — does not
-    // degrade to 'lost' even though sort alone can't help.
+    // remix stays available (EA-3: a capacity-matched color swap between an
+    // empty parked vehicle and the same-kind swap-target lot vehicle), which
+    // is exactly why hasObservableEscape — and therefore app.status — does
+    // not degrade to 'lost' even though sort alone can't help.
     expect(app.sim.canApplyBooster('remix')).toBe(true);
   });
 
   it('applying a booster from a stuck state carries app.status forward (부스터 경유 흐름) — through to won here, since D1\'s auto-settle drains this fixture\'s whole queue in one pass', () => {
-    const level = deadlockLevel(304);
+    const level = deadlockLevelWithSwapTarget(304);
     const renderer = createNullRenderer();
     const app = createApp({ renderer, bridge: 'immediate', levels: [level] });
     app.loadLevel(level.id);
 
-    for (let id = 1; id <= 4; id++) app.sim.tap(id);
+    for (let id = 1; id <= 4; id++) app.sim.tap(id); // id 5 (swap target) stays untapped
     expect(app.status).toBe('stuck');
 
     const applied = app.sim.applyBooster('remix', undefined, { policies: 'greedyFirst', maxSolves: 30, maxMs: 100000 });
@@ -129,9 +151,9 @@ describe('M3-T5 app.headless — deadlock -> stuck -> lost determination', () =>
     // apply -> tryUseBooster) now calls settle() automatically on success,
     // matching the real game path (main.ts -> input.ts -> sim.tap()/
     // applyBooster() never called it before, so real play never boarded
-    // anyone). deadlockLevel's queue length never exceeds the parked
-    // vehicles' combined capacity and every vehicle is already parked, so
-    // the drain reaches 'won' directly rather than pausing at 'playing'.
+    // anyone). EA-3's swap gives the recolored parked car exactly the
+    // queue's own 4-entry length worth of capacity, so the drain reaches
+    // 'won' directly rather than pausing at 'playing'.
     expect(app.sim.status).toBe('won');
     expect(app.status).toBe('won');
   });

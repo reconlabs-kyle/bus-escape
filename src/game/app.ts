@@ -112,23 +112,42 @@ export function hasAffordableEscape(sim: SimApi, economy: SaveData): boolean {
  * PARKED vehicle color, not slot count) mean it settle()s to a no-op in
  * practice — a future rule change silently relying on this call site would
  * otherwise reintroduce the same class of bug.
+ *
+ * `deferred` (Wave 4 round-3 verification — R9 regression exposed by
+ * EA-3): wraps `target.tap`/`target.setUnlockedSlots` + `settle()` in
+ * `createApp`'s `withStatusRefreshDeferred` (see its doc comment) — both
+ * `Sim.tap()` and `Sim.setUnlockedSlots()` emit their SimEvent BEFORE
+ * calling their own internal `evaluateAfterMutation()`/`reevaluateEscape()`
+ * (sim.ts's own ordering, out of this lane's control), so without
+ * suppressing `bindSim`'s onEvent-triggered `refreshStatus()` during that
+ * window, a stuck->playing resolution reachable ONLY via that same call
+ * (e.g. unlocking the very last locked slot) gets read one step too early —
+ * while `sim.status` is still stale 'stuck' — and can permanently latch
+ * `lostLatched`, which nothing afterward (not even the correct read
+ * microseconds later) can undo.
  */
-function wrapSimWithEconomy(realSim: SimApi, apply: (kind: BoosterKind, arg?: number, budget?: VerifyBudget) => boolean): SimApi {
+function wrapSimWithEconomy(
+  realSim: SimApi,
+  apply: (kind: BoosterKind, arg?: number, budget?: VerifyBudget) => boolean,
+  deferred: <T>(fn: () => T) => T,
+): SimApi {
   return new Proxy(realSim, {
     get(target, prop, receiver) {
       if (prop === 'applyBooster') return apply;
       if (prop === 'tap') {
-        return (vehicleId: number) => {
-          const result = target.tap(vehicleId);
-          target.settle();
-          return result;
-        };
+        return (vehicleId: number) =>
+          deferred(() => {
+            const result = target.tap(vehicleId);
+            target.settle();
+            return result;
+          });
       }
       if (prop === 'setUnlockedSlots') {
-        return (n: number) => {
-          target.setUnlockedSlots(n);
-          target.settle();
-        };
+        return (n: number) =>
+          deferred(() => {
+            target.setUnlockedSlots(n);
+            target.settle();
+          });
       }
       const value = Reflect.get(target, prop, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
@@ -219,21 +238,25 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
    */
   function tryUseBooster(kind: BoosterKind, arg?: number, budget?: VerifyBudget): boolean {
     if (!rawSim) return false;
-    if (!opts.economy) {
-      const applied = rawSim.applyBooster(kind, arg, budget);
-      if (applied) {
-        rawSim.settle(); // D1: a booster can newly enable boarding — see wrapSimWithEconomy's doc comment
-        refreshStatus();
+    // withStatusRefreshDeferred (Wave 4 round-3 verification): Sim's
+    // sort/remix/remove implementations all emit their SimEvent BEFORE
+    // calling their own internal reevaluateEscape() — see
+    // wrapSimWithEconomy's `deferred` doc comment for why reading status
+    // mid-call, not just after settle(), needs suppressing.
+    return withStatusRefreshDeferred(() => {
+      if (!rawSim) return false;
+      if (!opts.economy) {
+        const applied = rawSim.applyBooster(kind, arg, budget);
+        if (applied) rawSim.settle(); // D1: a booster can newly enable boarding — see wrapSimWithEconomy's doc comment
+        return applied;
       }
-      return applied;
-    }
-    if (saveData.boosters[kind] <= 0) return false;
-    const applied = rawSim.applyBooster(kind, arg, budget);
-    if (!applied) return false;
-    rawSim.settle();
-    setSaveData(mergeEconomy(consumeBooster(saveData, kind)));
-    refreshStatus();
-    return true;
+      if (saveData.boosters[kind] <= 0) return false;
+      const applied = rawSim.applyBooster(kind, arg, budget);
+      if (!applied) return false;
+      rawSim.settle();
+      setSaveData(mergeEconomy(consumeBooster(saveData, kind)));
+      return true;
+    });
   }
 
   let currentLevel: LevelData | undefined;
@@ -253,6 +276,27 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
   // that would otherwise recompute a different answer; it does NOT stand in
   // for "no event fired" — see refreshStatus.
   let lostLatched = false;
+  // Wave 4 round-3 verification (R9 regression exposed by EA-3) — see
+  // wrapSimWithEconomy's `deferred` doc comment for the exact race this
+  // closes. Suppresses bindSim's onEvent-triggered refreshStatus() calls
+  // while a multi-step sim mutation (tap+settle, applyBooster+settle,
+  // setUnlockedSlots+settle) is still in flight, then fires refreshStatus()
+  // exactly once, after the whole thing (including any settle() cascade)
+  // has genuinely finished — nesting-safe via the `wasAlreadyDeferring`
+  // guard, though nothing in this file currently nests these calls.
+  let suppressRefresh = false;
+  function withStatusRefreshDeferred<T>(fn: () => T): T {
+    const wasAlreadyDeferring = suppressRefresh;
+    suppressRefresh = true;
+    try {
+      return fn();
+    } finally {
+      if (!wasAlreadyDeferring) {
+        suppressRefresh = false;
+        refreshStatus();
+      }
+    }
+  }
   const statusListeners = new Set<(s: AppStatus) => void>();
   const simEventListeners = new Set<(e: SimEmission) => void>();
   const levelChangeListeners = new Set<() => void>();
@@ -327,7 +371,10 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
         bridge.handle(emission);
         if (emission.event.type === 'win') awardReward(level.difficulty);
         for (const listener of simEventListeners) listener(emission);
-        refreshStatus();
+        // Suppressed mid-mutation (see withStatusRefreshDeferred's doc
+        // comment) — the caller (tap/applyBooster/setUnlockedSlots wrapper)
+        // fires the one authoritative refreshStatus() once it's done.
+        if (!suppressRefresh) refreshStatus();
       },
     });
   }
@@ -340,7 +387,7 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
     bridge.loadLevel(level);
     lostLatched = false;
     rawSim = bindSim(level);
-    sim = wrapSimWithEconomy(rawSim, tryUseBooster);
+    sim = wrapSimWithEconomy(rawSim, tryUseBooster, withStatusRefreshDeferred);
     inputController?.dispose();
     inputController = createInputController({ renderer, sim, bridge });
     if (opts.economy && saveData.level !== id) setSaveData({ ...saveData, level: id });
@@ -419,31 +466,42 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
       if (!opts.economy || !rawSim) return false;
       const cost = nextSlotUnlockCost(saveData);
       if (cost === null || !canAfford(saveData, cost)) return false;
-      const targetUnlockedSlots = saveData.unlockedSlots + 1;
-      rawSim.setUnlockedSlots(targetUnlockedSlots);
-      // D1 — see wrapSimWithEconomy's doc comment; under today's rules
-      // unlocking alone can't newly board anyone, but a future rule change
-      // relying on this call site shouldn't silently reintroduce that bug.
-      rawSim.settle();
-      // M1 fix (Wave 4 round-2 verification, same root cause as
-      // tryUseBooster's — see its doc comment): recompute the economy
-      // patch against the LATEST `saveData`, captured only AFTER the sim
-      // mutation above, never before it. `setUnlockedSlots`/`settle` can
-      // synchronously credit a win reward via `awardReward()`
-      // (unlocking a slot is a documented stuck-escape path, R9 — the
-      // freshly-unlocked slot can immediately resolve the level), and
-      // committing a patch built from a pre-mutation snapshot would
-      // silently discard it, exactly like tryUseBooster's bug did.
-      const result = economyUnlockSlot(saveData);
-      // Defensive: unreachable in practice — coins only ever increase
-      // between the affordability check above and here (the sole possible
-      // side effect is awardReward's strictly-additive credit), so this
-      // recompute cannot newly fail an affordability check that already
-      // passed against a smaller-or-equal balance.
-      if (result === saveData) return false;
-      setSaveData(mergeEconomy(result));
-      refreshStatus();
-      return true;
+      // withStatusRefreshDeferred (Wave 4 round-3 verification, R9
+      // regression): Sim.setUnlockedSlots() emits 'slotsUnlocked' BEFORE
+      // calling its own internal reevaluateEscape() — see
+      // wrapSimWithEconomy's `deferred` doc comment. Reading status via
+      // that mid-call event (the ONLY way this specific unlock resolves
+      // stuck, since no booster is involved) would see stale 'stuck' and
+      // could permanently latch 'lost' one line before reevaluateEscape()
+      // corrects it.
+      return withStatusRefreshDeferred(() => {
+        if (!rawSim) return false;
+        const targetUnlockedSlots = saveData.unlockedSlots + 1;
+        rawSim.setUnlockedSlots(targetUnlockedSlots);
+        // D1 — see wrapSimWithEconomy's doc comment; under today's rules
+        // unlocking alone can't newly board anyone, but a future rule
+        // change relying on this call site shouldn't silently reintroduce
+        // that bug.
+        rawSim.settle();
+        // M1 fix (Wave 4 round-2 verification, same root cause as
+        // tryUseBooster's — see its doc comment): recompute the economy
+        // patch against the LATEST `saveData`, captured only AFTER the sim
+        // mutation above, never before it. `setUnlockedSlots`/`settle` can
+        // synchronously credit a win reward via `awardReward()`
+        // (unlocking a slot is a documented stuck-escape path, R9 — the
+        // freshly-unlocked slot can immediately resolve the level), and
+        // committing a patch built from a pre-mutation snapshot would
+        // silently discard it, exactly like tryUseBooster's bug did.
+        const result = economyUnlockSlot(saveData);
+        // Defensive: unreachable in practice — coins only ever increase
+        // between the affordability check above and here (the sole
+        // possible side effect is awardReward's strictly-additive
+        // credit), so this recompute cannot newly fail an affordability
+        // check that already passed against a smaller-or-equal balance.
+        if (result === saveData) return false;
+        setSaveData(mergeEconomy(result));
+        return true;
+      });
     },
     onSimEvent(cb: (emission: SimEmission) => void): () => void {
       simEventListeners.add(cb);

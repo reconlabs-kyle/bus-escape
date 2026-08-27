@@ -66,9 +66,33 @@ function deadlockLevel(id: number, vehicleCount = 4): LevelData {
   };
 }
 
-function driveToStuck(app: ReturnType<typeof createApp>, level: LevelData): void {
+/**
+ * Same construction as deadlockLevel(), plus one extra same-kind ('car')
+ * vehicle (id vehicleCount+1) whose color matches what the queue needs,
+ * left UNTAPPED in the lot (see driveToStuck's `tapCount` param, which must
+ * be passed as `vehicleCount` here to avoid tapping it). EA-3 (Wave 4
+ * round-3 verification, src/core/sim.ts commit 9a3bb11) redefined remix as
+ * a capacity-matched color SWAP between an empty parked vehicle and a
+ * same-kind LOT vehicle — deadlockLevel() alone always ends up with a fully
+ * empty lot once every vehicle is tapped (driveToStuck's old default), which
+ * leaves remix with no swap partner at all (canApplyBooster('remix') ===
+ * false). This fixture is for tests that specifically need remix to stay
+ * structurally usable while stuck; tests asserting the OPPOSITE (remix
+ * correctly false, e.g. the lost-determination tests) should keep using the
+ * plain deadlockLevel() + full-tap driveToStuck().
+ */
+function deadlockLevelWithSwapTarget(id: number, vehicleCount = 4): LevelData {
+  const level = deadlockLevel(id, vehicleCount);
+  return {
+    ...level,
+    grid: { w: vehicleCount + 1, h: 2 },
+    vehicles: [...level.vehicles, { id: vehicleCount + 1, kind: 'car', color: 0, dir: 'N', anchor: [vehicleCount, 1] }],
+  };
+}
+
+function driveToStuck(app: ReturnType<typeof createApp>, level: LevelData, tapCount = level.vehicles.length): void {
   app.loadLevel(level.id);
-  for (const vehicle of level.vehicles) app.sim.tap(vehicle.id);
+  for (let id = 1; id <= tapCount; id++) app.sim.tap(id);
 }
 
 describe('hasAffordableEscape — pure-function unit coverage (economy-aware refinement)', () => {
@@ -280,13 +304,14 @@ describe('createApp — economy adapter wiring', () => {
       const storage = new MemoryStorage();
       const store = createSaveStore(storage);
       // coins cover a remix purchase so the position stays merely 'stuck'
-      // (escapable via remix, which IS structurally usable here) rather than
-      // 'lost' — the owned SORT charge under test is structurally useless
-      // for this fixture regardless of ownership, which is the whole point.
+      // (escapable via remix, which IS structurally usable here — a swap
+      // target is left untapped, EA-3) rather than 'lost' — the owned SORT
+      // charge under test is structurally useless for this fixture
+      // regardless of ownership, which is the whole point.
       store.save({ v: 1, level: 1, coins: BOOSTER_COST.remix, boosters: { sort: 1, remix: 0, remove: 0 }, unlockedSlots: FREE_SLOTS });
-      const level = deadlockLevel(409);
+      const level = deadlockLevelWithSwapTarget(409);
       const app = createApp({ renderer: createNullRenderer(), bridge: 'immediate', levels: [level], economy: { store } });
-      driveToStuck(app, level);
+      driveToStuck(app, level, 4); // leaves the swap-target vehicle (id 5) untapped
       // sort is structurally false for this fixture (queue/parked colors
       // never overlap) — sim.applyBooster('sort') must return false.
       expect(app.sim.canApplyBooster('sort')).toBe(false);
@@ -300,23 +325,23 @@ describe('createApp — economy adapter wiring', () => {
       const storage = new MemoryStorage();
       const store = createSaveStore(storage);
       store.save({ v: 1, level: 1, coins: 0, boosters: { sort: 0, remix: 1, remove: 0 }, unlockedSlots: FREE_SLOTS });
-      const level = deadlockLevel(410);
+      const level = deadlockLevelWithSwapTarget(410);
       const app = createApp({ renderer: createNullRenderer(), bridge: 'immediate', levels: [level], economy: { store } });
-      driveToStuck(app, level);
+      driveToStuck(app, level, 4); // leaves the swap-target vehicle (id 5) untapped
       expect(app.status).toBe('stuck');
       const before = app.saveData;
       expect(app.useBooster('remix')).toBe(true);
       expect(app.saveData.boosters.remix).toBe(before.boosters.remix - 1);
       expect(store.load().boosters.remix).toBe(before.boosters.remix - 1); // persisted
-      // deadlockLevel's queue length (== vehicleCount) never exceeds the
-      // parked vehicles' combined capacity, and every vehicle is already
-      // parked (driveToStuck taps them all) — so a remix that resolves the
-      // color mismatch necessarily drains the ENTIRE queue in one settle()
-      // pass (D1 fix: useBooster now calls settle() automatically after a
-      // successful application, matching the real game path). 'playing'-
-      // only recovery (escape without an immediate win) is covered by the
-      // slot-unlock R9 tests below, where unlocking an empty slot can't
-      // itself board anyone.
+      // EA-3: remix swaps colors between one empty parked car and the
+      // swap-target lot car — the parked car ends up matching the queue's
+      // color, and its own capacity (4) exactly matches the queue length
+      // (4), so the ENTIRE queue drains in that one settle() pass (D1 fix:
+      // useBooster now calls settle() automatically after a successful
+      // application, matching the real game path). 'playing'-only recovery
+      // (escape without an immediate win) is covered by the slot-unlock R9
+      // tests below, where unlocking an empty slot can't itself board
+      // anyone.
       expect(app.status).toBe('won');
       // M1 regression (Wave 4 round-2 verification): this exact scenario —
       // a booster application that drains the whole queue and wins the
@@ -336,9 +361,9 @@ describe('createApp — economy adapter wiring', () => {
       const storage = new MemoryStorage();
       const store = createSaveStore(storage);
       store.save({ v: 1, level: 1, coins: 0, boosters: { sort: 0, remix: 1, remove: 0 }, unlockedSlots: FREE_SLOTS });
-      const level = deadlockLevel(411);
+      const level = deadlockLevelWithSwapTarget(411);
       const app = createApp({ renderer: createNullRenderer(), bridge: 'immediate', levels: [level], economy: { store } });
-      driveToStuck(app, level);
+      driveToStuck(app, level, 4); // leaves the swap-target vehicle (id 5) untapped
       const before = app.saveData;
       // Bypasses AppApi.useBooster entirely — this is exactly what
       // game/input.ts's remove-target-mode tap handler calls.
@@ -488,12 +513,18 @@ describe('createApp — economy adapter wiring', () => {
       const level = deadlockLevel(416, TOTAL_SLOTS);
       const app = createApp({ renderer: createNullRenderer(), bridge: 'immediate', levels: [level], economy: { store } });
       driveToStuck(app, level);
-      // remix is structurally true here (parked vehicles exist) — the
-      // no-adapter fallback (hasObservableEscape) would call this 'stuck',
-      // not 'lost' (see app.headless.test.ts's equivalent fixture). With an
-      // economy adapter and 0 coins/0 charges/no locked slots left, it is a
+      // EA-3 (Wave 4 round-3 verification): plain deadlockLevel() taps
+      // every vehicle, leaving the lot fully empty — remix (now a
+      // capacity-matched color SWAP, src/core/sim.ts commit 9a3bb11) has no
+      // same-kind lot vehicle to swap with, so it is correctly structurally
+      // false here too, same as sort/remove. All 3 canApplyBooster false is
+      // now sim-level constructible (previously remix's old "any parked
+      // vehicle" check made this unreachable) — with an economy adapter and
+      // 0 coins/0 charges/no locked slots left on top of that, it is a
       // genuine dead end.
-      expect(app.sim.canApplyBooster('remix')).toBe(true);
+      expect(app.sim.canApplyBooster('sort')).toBe(false);
+      expect(app.sim.canApplyBooster('remix')).toBe(false);
+      expect(app.sim.canApplyBooster('remove')).toBe(false);
       expect(app.status).toBe('lost');
     });
 
@@ -507,9 +538,9 @@ describe('createApp — economy adapter wiring', () => {
         boosters: { sort: 0, remix: 1, remove: 0 },
         unlockedSlots: TOTAL_SLOTS,
       });
-      const level = deadlockLevel(417, TOTAL_SLOTS);
+      const level = deadlockLevelWithSwapTarget(417, TOTAL_SLOTS);
       const app = createApp({ renderer: createNullRenderer(), bridge: 'immediate', levels: [level], economy: { store } });
-      driveToStuck(app, level);
+      driveToStuck(app, level, TOTAL_SLOTS); // leaves the swap-target vehicle untapped
       expect(app.status).toBe('stuck');
       expect(app.status).not.toBe('lost');
     });
@@ -524,9 +555,9 @@ describe('createApp — economy adapter wiring', () => {
         boosters: { sort: 0, remix: 0, remove: 0 },
         unlockedSlots: TOTAL_SLOTS,
       });
-      const level = deadlockLevel(418, TOTAL_SLOTS);
+      const level = deadlockLevelWithSwapTarget(418, TOTAL_SLOTS);
       const app = createApp({ renderer: createNullRenderer(), bridge: 'immediate', levels: [level], economy: { store } });
-      driveToStuck(app, level);
+      driveToStuck(app, level, TOTAL_SLOTS); // leaves the swap-target vehicle untapped
       expect(app.status).toBe('stuck');
       expect(app.status).not.toBe('lost');
     });
