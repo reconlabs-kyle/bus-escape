@@ -201,6 +201,21 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
    * left byte-for-byte unchanged, extending N5's "no waste on failure"
    * contract across the economy boundary exactly as sim-api.ts's
    * `applyBooster` doc comment already anticipates.
+   *
+   * M1 fix (Wave 4 round-2 verification — reproduced by a booster that
+   * itself wins the level, e.g. a remove that drains the last queue
+   * entries): the consume patch is computed AFTER `applyBooster`/`settle`
+   * run, from whatever `saveData` is AT THAT POINT — never from a snapshot
+   * captured before them. `applyBooster`/`settle` can synchronously emit a
+   * `'win'` event (D1's auto-settle makes this routine, not rare), which
+   * `bindSim`'s `onEvent` hook resolves into `awardReward()` ->
+   * `setSaveData()`, updating `saveData.coins` mid-call. The previous
+   * version captured `consumeBooster(saveData, kind)` as a `tentative`
+   * BEFORE calling `applyBooster`, then unconditionally `setSaveData
+   * (tentative)`'d it afterward — silently overwriting, and permanently
+   * losing, any reward credited in between. Recomputing here instead folds
+   * the booster-charge decrement onto whatever `saveData` is NOW, so a
+   * same-call reward survives.
    */
   function tryUseBooster(kind: BoosterKind, arg?: number, budget?: VerifyBudget): boolean {
     if (!rawSim) return false;
@@ -213,11 +228,10 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
       return applied;
     }
     if (saveData.boosters[kind] <= 0) return false;
-    const tentative = mergeEconomy(consumeBooster(saveData, kind));
     const applied = rawSim.applyBooster(kind, arg, budget);
     if (!applied) return false;
     rawSim.settle();
-    setSaveData(tentative);
+    setSaveData(mergeEconomy(consumeBooster(saveData, kind)));
     refreshStatus();
     return true;
   }
@@ -405,10 +419,28 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
       if (!opts.economy || !rawSim) return false;
       const cost = nextSlotUnlockCost(saveData);
       if (cost === null || !canAfford(saveData, cost)) return false;
+      const targetUnlockedSlots = saveData.unlockedSlots + 1;
+      rawSim.setUnlockedSlots(targetUnlockedSlots);
+      // D1 — see wrapSimWithEconomy's doc comment; under today's rules
+      // unlocking alone can't newly board anyone, but a future rule change
+      // relying on this call site shouldn't silently reintroduce that bug.
+      rawSim.settle();
+      // M1 fix (Wave 4 round-2 verification, same root cause as
+      // tryUseBooster's — see its doc comment): recompute the economy
+      // patch against the LATEST `saveData`, captured only AFTER the sim
+      // mutation above, never before it. `setUnlockedSlots`/`settle` can
+      // synchronously credit a win reward via `awardReward()`
+      // (unlocking a slot is a documented stuck-escape path, R9 — the
+      // freshly-unlocked slot can immediately resolve the level), and
+      // committing a patch built from a pre-mutation snapshot would
+      // silently discard it, exactly like tryUseBooster's bug did.
       const result = economyUnlockSlot(saveData);
+      // Defensive: unreachable in practice — coins only ever increase
+      // between the affordability check above and here (the sole possible
+      // side effect is awardReward's strictly-additive credit), so this
+      // recompute cannot newly fail an affordability check that already
+      // passed against a smaller-or-equal balance.
       if (result === saveData) return false;
-      rawSim.setUnlockedSlots(result.unlockedSlots);
-      rawSim.settle(); // D1 — see wrapSimWithEconomy's doc comment (defensive; a no-op under today's rules)
       setSaveData(mergeEconomy(result));
       refreshStatus();
       return true;

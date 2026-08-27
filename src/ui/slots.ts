@@ -10,6 +10,10 @@
 // slots.ts never lets a later slot be bought before an earlier one (that
 // ordering is ui/economy.ts's nextSlotUnlockCost's own contract; this file
 // just declines to call unlockNextSlot for any other index).
+//
+// Requires `app.loadLevel(id)` to already have been called once before
+// `createSlots` runs (same precondition as ui/hud.ts) — render() reads
+// `app.sim.snapshot()` for the locked/unlocked visual, see its doc comment.
 
 import type { AppApi } from '../game/renderer-port';
 import { FREE_SLOTS } from '../core/rules';
@@ -46,8 +50,25 @@ export function createSlots(opts: SlotsOptions): SlotsController {
     costLabels.set(el, label);
   }
 
+  /**
+   * Slot-sync fix (Wave 4 round-2 verification): the locked/unlocked
+   * visual reads from `app.sim.snapshot().unlockedSlots` — the SIM's own
+   * live truth — rather than `app.saveData.unlockedSlots` (the economy
+   * record). Under the normal purchase flow (`app.unlockNextSlot()`) both
+   * are always updated together, so this makes no observable difference —
+   * but a caller that calls `sim.setUnlockedSlots(n)` directly (a
+   * perfectly valid, publicly-exposed `SimApi` method that bypasses the
+   * economy layer entirely, e.g. a test, or a future debug/dev-tools
+   * affordance) previously left this UI showing the stale lock state
+   * forever, since neither `onSaveDataChange` nor `onLevelChange` fires for
+   * that path — only the sim's own `slotsUnlocked` event does, which is
+   * exactly what the new `onSimEvent` subscription below now covers.
+   * `nextSlotUnlockCost`/the cost label still key off `app.saveData` — the
+   * NEXT purchase price is inherently an economy-layer question, not a sim
+   * one.
+   */
   function render(): void {
-    const unlockedSlots = app.saveData.unlockedSlots;
+    const unlockedSlots = app.sim.snapshot().unlockedSlots;
     for (const el of slotEls) {
       const index = slotIndexOf(el);
       const locked = index >= unlockedSlots;
@@ -79,11 +100,16 @@ export function createSlots(opts: SlotsOptions): SlotsController {
   render();
   const unsubscribeSaveData = app.onSaveDataChange(render);
   const unsubscribeLevelChange = app.onLevelChange(render);
+  // Covers sim.setUnlockedSlots() calls that bypass app.unlockNextSlot()
+  // entirely (see render()'s doc comment) — the sim's own `slotsUnlocked`
+  // event is the only signal such a call produces.
+  const unsubscribeSimEvent = app.onSimEvent(render);
 
   return {
     dispose(): void {
       unsubscribeSaveData();
       unsubscribeLevelChange();
+      unsubscribeSimEvent();
       for (const [el, handler] of clickHandlers) el.removeEventListener('click', handler);
     },
   };

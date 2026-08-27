@@ -122,19 +122,29 @@ export interface CreateAppOptions {
  * App-owned status (additive, M3-T5) — wraps SimStatus but can additionally
  * be 'lost', which Sim itself never sets (sim-api.ts's restart() doc note,
  * AC#4's "패배 확정 소유권"). `app.ts` transitions to 'lost' only when
- * `sim.status === 'stuck'` AND every escape path it can observe is
- * exhausted: all 3 `sim.canApplyBooster(kind)` are false AND
- * `sim.snapshot().unlockedSlots` is already at `rules.TOTAL_SLOTS` (no more
- * locked slots exist to unlock at all). See app.ts's `evaluateLost` doc
- * comment for why this — not a real coin-affordability check — is the
- * chosen proxy for the plan's "코인으로 부스터 구매·잠금 슬롯 해제 모두
- * 불가": `CreateAppOptions` carries no economy/coin channel (that lives in
- * ui/economy.ts + ui/save.ts, Wave 4, which read `app.sim` and call
- * `sim.applyBooster`/`sim.setUnlockedSlots` themselves), so app.ts can only
- * ever answer "is there ANY sim-observable action left that could possibly
- * help, even with unlimited coins" — which is exactly what this condition
- * captures. 'lost' is terminal; `restart()` is the only way back to
- * 'playing'.
+ * `sim.status === 'stuck'` AND no escape path remains, per whichever of
+ * app.ts's two escape checks is active:
+ *
+ * - No `CreateAppOptions.economy` adapter (headless tests, most of
+ *   `test/app.headless.test.ts`): app.ts's `hasObservableEscape(sim)` — a
+ *   pure sim-only proxy, true (not lost) iff any `sim.canApplyBooster(kind)`
+ *   is true OR `sim.snapshot().unlockedSlots < rules.TOTAL_SLOTS` (any
+ *   locked slot still exists at all). This ignores real affordability
+ *   entirely — it answers "could ANYTHING here possibly help, assuming
+ *   unlimited coins" — because without an economy adapter there is no coin
+ *   balance to check.
+ * - `CreateAppOptions.economy` provided (the real game, Wave 4): app.ts's
+ *   `hasAffordableEscape(sim, saveData)` — the actual plan condition ("코인
+ *   으로 부스터 구매·잠금 슬롯 해제 모두 불가"). True (not lost) iff some
+ *   `canApplyBooster`-usable kind is either already owned (a charge in
+ *   inventory) or affordable to buy, OR the *next* locked slot's unlock cost
+ *   is affordable right now. Note this is STRICTER than the fallback: a
+ *   locked slot merely existing is NOT enough here — it must be affordable,
+ *   unlike `hasObservableEscape` where any remaining locked slot always
+ *   counts as an escape. The two agree only when the player has unlimited
+ *   effective resources.
+ *
+ * 'lost' is terminal; `restart()` is the only way back to 'playing'.
  */
 export type AppStatus = 'playing' | 'stuck' | 'won' | 'lost';
 

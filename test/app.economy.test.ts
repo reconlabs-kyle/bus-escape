@@ -19,6 +19,7 @@ import { generateLevel } from '../src/core/generator';
 import { FREE_SLOTS, TOTAL_SLOTS } from '../src/core/rules';
 import { BOOSTER_COST, INITIAL_COINS, levelReward, SLOT_UNLOCK_COSTS } from '../src/core/tuning';
 import { createApp, hasAffordableEscape } from '../src/game/app';
+import { Sim } from '../src/core/sim';
 import { createNullRenderer } from '../src/game/null-renderer';
 import { createSaveStore, defaultSaveData, type StorageLike } from '../src/ui/save';
 import { smallGeneratorParams } from './fixtures';
@@ -317,6 +318,18 @@ describe('createApp — economy adapter wiring', () => {
       // slot-unlock R9 tests below, where unlocking an empty slot can't
       // itself board anyone.
       expect(app.status).toBe('won');
+      // M1 regression (Wave 4 round-2 verification): this exact scenario —
+      // a booster application that drains the whole queue and wins the
+      // level in one call — is precisely what previously lost the win
+      // reward. The bug: useBooster captured `consumeBooster(saveData,
+      // kind)` as a snapshot BEFORE calling applyBooster, then
+      // unconditionally setSaveData()'d that stale snapshot AFTER —
+      // silently overwriting (and discarding) the coins awardReward()
+      // credits synchronously off the 'win' SimEvent fired from inside
+      // applyBooster/settle. The reward must survive, on top of the
+      // booster charge decrement already asserted above.
+      expect(app.saveData.coins).toBe(before.coins + levelReward(level.difficulty));
+      expect(store.load().coins).toBe(before.coins + levelReward(level.difficulty));
     });
 
     it('routes through the SAME accounting when called via app.sim.applyBooster directly (input.ts\'s remove-tap path)', () => {
@@ -384,6 +397,57 @@ describe('createApp — economy adapter wiring', () => {
       expect(app.status).toBe('stuck');
       expect(app.unlockNextSlot()).toBe(true);
       expect(app.status).toBe('playing');
+    });
+
+    it('M1 regression (defensive): a win triggered synchronously by the settle() inside unlockNextSlot preserves the reward', () => {
+      // Unreachable via any REAL level construction under today's boarding
+      // rules — unlocking a slot alone can never newly board anyone (no
+      // color match is introduced), so the settle() call inside
+      // unlockNextSlot is always a no-op in practice (see app.ts's own doc
+      // comment on that call site). This test forces the same trigger
+      // tryUseBooster's M1 regression test exercises for real (a 'win'
+      // SimEvent firing synchronously mid-call, crediting a reward via
+      // awardReward() before unlockNextSlot's own setSaveData() call) by
+      // monkey-patching Sim.prototype.settle for the duration of this one
+      // call — proving the identical fix applied to this call site is
+      // correct, so a future rule change that DOES make it reachable
+      // doesn't silently reintroduce the bug.
+      const storage = new MemoryStorage();
+      const store = createSaveStore(storage);
+      store.save({
+        v: 1,
+        level: 1,
+        coins: SLOT_UNLOCK_COSTS[0],
+        boosters: { sort: 0, remix: 0, remove: 0 },
+        unlockedSlots: FREE_SLOTS,
+      });
+      const level = deadlockLevel(431);
+      const app = createApp({ renderer: createNullRenderer(), bridge: 'immediate', levels: [level], economy: { store } });
+      app.loadLevel(431);
+
+      const originalSettle = Sim.prototype.settle;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- reaching into Sim's private runtime fields for a synthetic win, test-only
+      Sim.prototype.settle = function (this: any) {
+        this.queueEntries = [];
+        this.simStatus = 'won';
+        this.emit({ type: 'win' });
+      };
+      let unlocked: boolean;
+      try {
+        unlocked = app.unlockNextSlot();
+      } finally {
+        Sim.prototype.settle = originalSettle;
+      }
+
+      expect(unlocked).toBe(true);
+      expect(app.status).toBe('won');
+      // coins: SLOT_UNLOCK_COSTS[0] (paid for the unlock) + levelReward
+      // (credited by the synthetic win) - SLOT_UNLOCK_COSTS[0] (the actual
+      // deduction) = levelReward alone — proving the reward survived the
+      // unlock's own economy commit rather than being clobbered by a patch
+      // computed from a pre-mutation snapshot.
+      expect(app.saveData.coins).toBe(levelReward(level.difficulty));
+      expect(store.load().coins).toBe(levelReward(level.difficulty));
     });
   });
 

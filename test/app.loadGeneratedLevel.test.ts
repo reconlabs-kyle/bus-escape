@@ -10,12 +10,23 @@ import type { LevelData } from '../src/core/types';
 import { createApp } from '../src/game/app';
 import { createNullRenderer } from '../src/game/null-renderer';
 
+/**
+ * Queue length varies with `id` (2, 3, or 4 entries, cycling) — deliberate
+ * (Wave 4 round-2 verification fix): a fixed queue length made
+ * trivialLevel(51) and trivialLevel(52) indistinguishable by
+ * `remaining`, which made the nextLevel()-chaining test below
+ * unfalsifiable — a silently no-op'd nextLevel() that left the app on
+ * level 51 would report the SAME `remaining` (4) as correctly landing on
+ * 52, so the assertion passed either way. Distinct queue lengths per id
+ * make `remaining` a genuine fingerprint of which level is actually
+ * loaded.
+ */
 function trivialLevel(id: number): LevelData {
   return {
     id,
     grid: { w: 2, h: 2 },
     vehicles: [{ id: 1, kind: 'car', color: 0, dir: 'N', anchor: [0, 1] }],
-    queue: [0, 0, 0, 0],
+    queue: Array.from({ length: 2 + (id % 3) }, () => 0 as const),
     freeSlots: 4,
     difficulty: 1,
   };
@@ -32,6 +43,12 @@ describe('AppApi.loadGeneratedLevel', () => {
   });
 
   it('nextLevel() finds a level registered via loadGeneratedLevel in id order', () => {
+    // Sanity check on the fixture itself — this is the property that makes
+    // the assertion below actually discriminating (see trivialLevel's doc
+    // comment): if this ever failed, the test below would pass whether or
+    // not nextLevel() really advanced.
+    expect(trivialLevel(51).queue.length).not.toBe(trivialLevel(52).queue.length);
+
     const app = createApp({ renderer: createNullRenderer(), bridge: 'immediate', levels: [trivialLevel(1)] });
     app.loadLevel(1);
     app.loadGeneratedLevel(trivialLevel(51));
@@ -40,7 +57,10 @@ describe('AppApi.loadGeneratedLevel', () => {
     app.loadGeneratedLevel(trivialLevel(52));
     expect(app.status).toBe('playing');
 
-    // Rewind to 51 (already registered) and confirm nextLevel() now finds 52.
+    // Rewind to 51 (already registered) and confirm nextLevel() now finds
+    // 52 — asserting against 52's OWN distinct queue length (not 51's),
+    // so a no-op'd nextLevel() that silently stayed on 51 would report
+    // trivialLevel(51).queue.length here instead and fail this assertion.
     app.loadLevel(51);
     app.nextLevel();
     expect(app.sim.snapshot().remaining).toBe(trivialLevel(52).queue.length);

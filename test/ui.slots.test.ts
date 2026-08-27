@@ -172,4 +172,30 @@ describe('ui/slots.ts', () => {
     slots.dispose();
     shell.remove();
   });
+
+  it('resyncs the locked/unlocked visual when sim.setUnlockedSlots() is called directly, bypassing app.unlockNextSlot() entirely', () => {
+    // Regression (Wave 4 round-2 verification): sim.setUnlockedSlots(n) is
+    // a publicly-exposed SimApi method, callable directly on app.sim
+    // without going through the economy purchase flow at all — that path
+    // fires no onSaveDataChange/onLevelChange (neither saveData nor the
+    // level changed), only the sim's own 'slotsUnlocked' SimEvent, which
+    // slots.ts previously didn't subscribe to at all, leaving the lock
+    // visual permanently stale for this path.
+    const shell = mountShellIn();
+    const level = deadlockLevel(706, FREE_SLOTS);
+    const app = createApp({ renderer: createNullRenderer(), bridge: 'immediate', levels: [level] }); // no economy adapter needed — this path never touches saveData
+    app.loadLevel(706);
+    const slots = createSlots({ root: shell, app });
+
+    expect(slotEl(shell, FREE_SLOTS).classList.contains('hud-slot--locked')).toBe(true);
+
+    app.sim.setUnlockedSlots(FREE_SLOTS + 1); // bypasses app.unlockNextSlot()
+
+    expect(app.sim.snapshot().unlockedSlots).toBe(FREE_SLOTS + 1);
+    expect(slotEl(shell, FREE_SLOTS).classList.contains('hud-slot--locked')).toBe(false);
+    expect(slotEl(shell, FREE_SLOTS).querySelector('[data-role="slot-cost"]')?.textContent).toBe('');
+
+    slots.dispose();
+    shell.remove();
+  });
 });

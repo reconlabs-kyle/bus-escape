@@ -103,10 +103,21 @@ export function createModals(opts: ModalsOptions): ModalsController {
     const title = document.createElement('p');
     title.textContent = kind === 'lost' ? '더 이상 진행할 수 없어요' : '차가 꽉 막혔어요';
     const body = document.createElement('p');
+    // Wording precision (Wave 4 round-2 verification): "부스터를 쓰면" would
+    // overclaim — the REMOVE booster trims future demand from the tail of
+    // the queue, it never resolves the CURRENT front-color mismatch that
+    // causes 'stuck' (sim.ts's canApplyBooster('remove') is being tightened
+    // to report false during stuck for exactly this reason), so a generic
+    // "use a booster" hint would point the player at a booster that cannot
+    // actually escape this state. Only sort (when a reordering exists —
+    // it's not guaranteed) and remix (structurally always available during
+    // 'stuck', since parked vehicles always exist once every active slot is
+    // occupied) can resolve the mismatch directly; slot unlocking is the
+    // third, booster-independent escape (R9).
     body.textContent =
       kind === 'lost'
         ? '남은 부스터나 슬롯으로도 해결할 수 없는 상황이에요. 다시 시작해 볼까요?'
-        : '부스터를 쓰거나 슬롯을 해제하면 빠져나갈 수 있어요.';
+        : '정렬·리믹스 부스터(사용 가능한 것) 또는 슬롯 해제로 빠져나갈 수 있어요.';
 
     const actions = document.createElement('div');
     actions.className = 'hud-modal-actions';
