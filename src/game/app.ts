@@ -12,6 +12,7 @@ import type { SimApi } from '../core/sim-api';
 import { Sim } from '../core/sim';
 import { TOTAL_SLOTS } from '../core/rules';
 import { createBridge } from './bridge';
+import { createInputController, type InputController } from './input';
 import type { AppApi, AppStatus, CreateApp, CreateAppOptions } from './renderer-port';
 
 /**
@@ -54,6 +55,13 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
   // for "no event fired" — see refreshStatus.
   let lostLatched = false;
   const statusListeners = new Set<(s: AppStatus) => void>();
+  // Owned here (not by main.ts) because input.ts needs the `bridge`
+  // instance for isBusy gating, and AppApi never exposes it directly —
+  // createApp is the one place that already has renderer/sim/bridge all in
+  // scope together. Recreated on every loadLevel() (its closure captures a
+  // specific `sim` reference); restart() keeps the same Sim instance in
+  // place, so it doesn't need recreating there.
+  let inputController: InputController | undefined;
 
   function setStatus(next: AppStatus): void {
     if (status === next) return;
@@ -109,6 +117,8 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
     bridge.loadLevel(level);
     lostLatched = false;
     sim = bindSim(level);
+    inputController?.dispose();
+    inputController = createInputController({ renderer, sim, bridge });
     refreshStatus();
   }
 
@@ -142,6 +152,12 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
     onStatusChange(cb: (s: AppStatus) => void): () => void {
       statusListeners.add(cb);
       return () => statusListeners.delete(cb);
+    },
+    setRemoveTargetMode(active: boolean): void {
+      inputController?.setRemoveTargetMode(active);
+    },
+    get removeTargetMode(): boolean {
+      return inputController?.removeTargetMode ?? false;
     },
   };
 };

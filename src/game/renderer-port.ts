@@ -126,6 +126,17 @@ export interface AppApi {
   /** Fires whenever `status` changes (including the loadLevel/restart reset
    * back to 'playing'). Returns an unsubscribe function. */
   onStatusChange(cb: (status: AppStatus) => void): () => void;
+  /**
+   * Delegates to the internally-owned InputController's remove-booster
+   * target-picking mode (game/input.ts) — createApp owns input wiring
+   * itself (it already has renderer/sim/bridge in scope; input.ts needs the
+   * bridge instance for isBusy gating, which this interface never exposes
+   * directly), so this is how the not-yet-built UI layer (M4-T3's booster
+   * bar) will toggle remove-targeting without reaching into game internals.
+   * A no-op before the first loadLevel(id) call.
+   */
+  setRemoveTargetMode(active: boolean): void;
+  readonly removeTargetMode: boolean;
 }
 
 /** `createApp(opts)` shape — declared as a function type (not implemented
