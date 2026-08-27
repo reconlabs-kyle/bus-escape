@@ -9,6 +9,7 @@
 
 import type { BoosterKind, LevelData, SaveData, VerifyBudget } from '../core/types';
 import type { SimApi } from '../core/sim-api';
+import type { SimEmission } from '../core/events';
 import { Sim } from '../core/sim';
 import { TOTAL_SLOTS } from '../core/rules';
 import { BOOSTER_COST } from '../core/tuning';
@@ -199,6 +200,8 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
   // for "no event fired" — see refreshStatus.
   let lostLatched = false;
   const statusListeners = new Set<(s: AppStatus) => void>();
+  const simEventListeners = new Set<(e: SimEmission) => void>();
+  const levelChangeListeners = new Set<() => void>();
   // Owned here (not by main.ts) because input.ts needs the `bridge`
   // instance for isBusy gating, and AppApi never exposes it directly —
   // createApp is the one place that already has renderer/sim/bridge all in
@@ -255,6 +258,7 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
       onEvent: (emission) => {
         bridge.handle(emission);
         if (emission.event.type === 'win') awardReward(level.difficulty);
+        for (const listener of simEventListeners) listener(emission);
         refreshStatus();
       },
     });
@@ -273,6 +277,7 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
     inputController = createInputController({ renderer, sim, bridge });
     if (opts.economy && saveData.level !== id) setSaveData({ ...saveData, level: id });
     refreshStatus();
+    for (const listener of levelChangeListeners) listener();
   }
 
   function restart(): void {
@@ -281,6 +286,7 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
     rawSim.restart();
     bridge.clear(rawSim.snapshot());
     refreshStatus();
+    for (const listener of levelChangeListeners) listener();
   }
 
   function nextLevel(): void {
@@ -339,6 +345,14 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
       setSaveData(mergeEconomy(result));
       refreshStatus();
       return true;
+    },
+    onSimEvent(cb: (emission: SimEmission) => void): () => void {
+      simEventListeners.add(cb);
+      return () => simEventListeners.delete(cb);
+    },
+    onLevelChange(cb: () => void): () => void {
+      levelChangeListeners.add(cb);
+      return () => levelChangeListeners.delete(cb);
     },
   };
 };

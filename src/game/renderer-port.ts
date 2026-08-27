@@ -12,6 +12,7 @@
 
 import type { BoosterKind, ColorId, LevelData, SaveData } from '../core/types';
 import type { SimApi } from '../core/sim-api';
+import type { SimEmission } from '../core/events';
 import type { WorldPoint } from '../render/layout';
 import type { SaveStore } from '../ui/save';
 
@@ -197,6 +198,33 @@ export interface AppApi {
    * balance, or no economy adapter.
    */
   unlockNextSlot(): boolean;
+
+  // --- Sync signals for UI (additive, Wave 4 M4-T2/T3) ---------------------
+
+  /**
+   * Fires for every raw `SimEvent` emitted by whichever level is currently
+   * loaded — synchronously, in the same tick the event occurs, independent
+   * of whatever animation the render bridge queues for it. This is what
+   * lets UI that must track exact simulation state (e.g. `ui/hud.ts`'s
+   * remaining-passenger counter) update in lockstep with the sim rather
+   * than with animation completion (plan M4-T2's completion condition: the
+   * counter's DOM text must match `snapshot().remaining` immediately after
+   * each `passengerBoarded`). NOT reset across `loadLevel()`/`restart()` —
+   * the same listener keeps firing for whichever level is current.
+   */
+  onSimEvent(cb: (emission: SimEmission) => void): () => void;
+  /**
+   * Fires once, with no payload, at the end of every `loadLevel()` and
+   * `restart()` call — unconditionally, unlike `onStatusChange` (which only
+   * fires on an actual status transition) and unlike `onSimEvent` (neither
+   * call emits a `SimEvent` on its own: a fresh/reset `Sim` doesn't emit
+   * anything until the first `tap()`/`step()`). UI that derives a display
+   * from `sim.snapshot()` and must not go stale across a level change or a
+   * restart (e.g. `ui/hud.ts`'s remaining-passenger counter, which would
+   * otherwise still show the PREVIOUS level's count until the player's
+   * first tap) should resync here.
+   */
+  onLevelChange(cb: () => void): () => void;
 }
 
 /** `createApp(opts)` shape — declared as a function type (not implemented
