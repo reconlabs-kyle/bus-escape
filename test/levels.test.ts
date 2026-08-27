@@ -11,8 +11,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { isCuratedLevelRecord, isLevelData, parseLevelCatalog } from '../src/levels/schema';
 import { levelCatalog } from '../src/levels/index';
 import { __resetCacheForTests, getLevel, hasLevel, levelCount } from '../src/levels/node-loader';
-import type { CuratedLevelRecord, LevelData, VehicleDef } from '../src/core/types';
-import { CAPACITY } from '../src/core/rules';
+import type { ColorId, CuratedLevelRecord, LevelData, VehicleDef } from '../src/core/types';
+import { CAPACITY, MAX_COLORS, MAX_GRID, MAX_VEHICLES } from '../src/core/rules';
 import { verify } from '../src/core/solver';
 import { Sim } from '../src/core/sim';
 import { BAND_TABLE } from '../src/core/difficulty';
@@ -95,6 +95,34 @@ describe('isLevelData', () => {
 
   it('rejects an unknown direction', () => {
     expect(isLevelData(makeLevelData({ vehicles: [makeVehicle({ dir: 'NE' as never })] }))).toBe(false);
+  });
+
+  // D5 (plan Phase 4 verification): rules.ts's data-model ceilings
+  // (MAX_GRID, MAX_VEHICLES, MAX_COLORS) are now enforced here, not just
+  // declared.
+  it('accepts a grid exactly at MAX_GRID, rejects one that exceeds it on either axis', () => {
+    expect(isLevelData(makeLevelData({ grid: { w: MAX_GRID.w, h: MAX_GRID.h } }))).toBe(true);
+    expect(isLevelData(makeLevelData({ grid: { w: MAX_GRID.w + 1, h: MAX_GRID.h } }))).toBe(false);
+    expect(isLevelData(makeLevelData({ grid: { w: MAX_GRID.w, h: MAX_GRID.h + 1 } }))).toBe(false);
+  });
+
+  it('accepts exactly MAX_VEHICLES vehicles, rejects one more', () => {
+    const upTo = (n: number): VehicleDef[] =>
+      Array.from({ length: n }, (_, i) => makeVehicle({ id: i + 1, color: (i % MAX_COLORS) as ColorId }));
+    expect(isLevelData(makeLevelData({ vehicles: upTo(MAX_VEHICLES), queue: [] }))).toBe(true);
+    expect(isLevelData(makeLevelData({ vehicles: upTo(MAX_VEHICLES + 1), queue: [] }))).toBe(false);
+  });
+
+  it('accepts exactly MAX_COLORS distinct colors in play', () => {
+    // A >MAX_COLORS-distinct-colors rejection test is not constructible
+    // through this type guard: isColorId itself only accepts values in
+    // [0, MAX_COLORS - 1] (MAX_COLORS possible values total), so no vehicle
+    // array that has already passed the per-vehicle isColorId check can
+    // contain more than MAX_COLORS distinct values in the first place — see
+    // isLevelData's own comment on this. This boundary-acceptance case is
+    // the meaningful assertion available here.
+    const oneOfEachColor = Array.from({ length: MAX_COLORS }, (_, i) => makeVehicle({ id: i + 1, color: i as ColorId }));
+    expect(isLevelData(makeLevelData({ vehicles: oneOfEachColor, queue: [] }))).toBe(true);
   });
 
   it('rejects a malformed anchor tuple', () => {
