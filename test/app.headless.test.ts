@@ -251,6 +251,33 @@ describe('M3-T5 app.headless — deadlock -> stuck -> lost determination', () =>
     expect(app.status).toBe('playing');
     expect(app.status).not.toBe('lost');
   });
+
+  it('a status read from WITHIN a sim-event listener during a deferred mutation does not bypass withStatusRefreshDeferred and mis-latch lost (R9 latch race, final polish)', () => {
+    // Regression for the getter-level escape hatch: withStatusRefreshDeferred
+    // suppresses bindSim's onEvent-triggered refreshStatus() for the
+    // duration of tap()/applyBooster()/setUnlockedSlots()'s settle()
+    // cascade, but the public `get status()` getter used to call
+    // refreshStatus() unconditionally — so a perfectly ordinary consumer
+    // (an onSimEvent listener that reads app.status, e.g. for logging or a
+    // UI update) reached straight past the suppression and forced the
+    // exact premature/stale 'stuck'-with-slots-already-maxed read the
+    // deferral exists to prevent, permanently latching 'lost' instead of
+    // the correct 'playing'.
+    const level = deadlockLevel(307);
+    const renderer = createNullRenderer();
+    const app = createApp({ renderer, bridge: 'immediate', levels: [level] });
+    app.loadLevel(level.id);
+    app.onSimEvent(() => {
+      void app.status; // an ordinary consumer, reading mid-mutation
+    });
+
+    for (let id = 1; id <= 4; id++) app.sim.tap(id);
+    expect(app.status).toBe('stuck');
+
+    app.sim.setUnlockedSlots(TOTAL_SLOTS);
+    expect(app.status).toBe('playing');
+    expect(app.status).not.toBe('lost');
+  });
 });
 
 describe.runIf(LEVELS_JSON_EXISTS)('M3-T5 app.headless — L1..L50 curated catalog sequential replay (AC#1)', () => {

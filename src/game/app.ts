@@ -432,7 +432,19 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
       return sim;
     },
     get status(): AppStatus {
-      refreshStatus();
+      // Wave 4 round-4 verification (R9 latch race, final polish): a
+      // consumer reading `app.status` from WITHIN a listener invoked
+      // synchronously mid-mutation (e.g. an onSimEvent callback firing
+      // during tap()/applyBooster()/setUnlockedSlots()'s settle() cascade)
+      // used to bypass withStatusRefreshDeferred's suppression entirely —
+      // this getter called refreshStatus() unconditionally, forcing the
+      // exact premature/stale read the deferral exists to prevent, and
+      // could still permanently latch `lostLatched`. Guarded the same way
+      // bindSim's onEvent hook already is: skip the eager recompute while
+      // suppressed and return whatever `status` last settled to (the
+      // deferred call at the end of the in-flight operation will correct
+      // it, and any read after that point recomputes normally).
+      if (!suppressRefresh) refreshStatus();
       return status;
     },
     onStatusChange(cb: (s: AppStatus) => void): () => void {
