@@ -92,7 +92,7 @@ describe('M3-T5 app.headless — generated-level e2e (tap -> park -> board -> de
 });
 
 describe('M3-T5 app.headless — deadlock -> stuck -> lost determination', () => {
-  it('a real stuck state does NOT become lost (sort stays structurally available while the queue is non-empty)', () => {
+  it('a real stuck state does NOT become lost (remix stays structurally available even when sort cannot help)', () => {
     const level = deadlockLevel(303);
     const renderer = createNullRenderer();
     const app = createApp({ renderer, bridge: 'immediate', levels: [level] });
@@ -101,7 +101,16 @@ describe('M3-T5 app.headless — deadlock -> stuck -> lost determination', () =>
     for (let id = 1; id <= 4; id++) expect(app.sim.tap(id)).toBe('exited');
     expect(app.sim.status).toBe('stuck');
     expect(app.status).toBe('stuck');
-    expect(app.sim.canApplyBooster('sort')).toBe(true); // always true while queue is non-empty
+    // sim.ts's canApplyBooster('sort') is only true when some queue entry's
+    // color matches a currently-parked vehicle (hasSortableMatch) — this
+    // fixture's queue is entirely color 0 while every parked vehicle is
+    // color 1, so sort is correctly inapplicable here (Lane A semantics
+    // fix — sort must never be a no-op "true").
+    expect(app.sim.canApplyBooster('sort')).toBe(false);
+    // remix stays available (there are parked vehicles to recolor), which is
+    // exactly why hasObservableEscape — and therefore app.status — does not
+    // degrade to 'lost' even though sort alone can't help.
+    expect(app.sim.canApplyBooster('remix')).toBe(true);
   });
 
   it('applying a booster from a stuck state carries app.status back to playing (부스터 경유 흐름)', () => {
