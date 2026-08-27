@@ -44,8 +44,12 @@ describe('overlay pass-through (pointer-events)', () => {
     // class-level pass-through (ID selector beats class selector), which
     // silently re-swallowed every canvas tap even after styles.css was
     // fixed. Any ID-based pointer-events:auto near #ui-root is forbidden.
+    // Strip CSS comments first — index.html deliberately documents the old
+    // offending rule inside a /* ... */ warning comment, which must not trip
+    // the wire itself.
     const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const withoutComments = html.replace(/\/\*[\s\S]*?\*\//g, '');
     const idAutoRule = /#ui-root[^{]*\{[^}]*pointer-events:\s*auto/;
-    expect(html).not.toMatch(idAutoRule);
+    expect(withoutComments).not.toMatch(idAutoRule);
   });
 });
