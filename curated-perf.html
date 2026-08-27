@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Bus Escape — Curated Level Perf Harness</title>
+    <!--
+      Dev-only measurement harness (plan §4 M6-T1), sibling to spike.html.
+      Unlike spike.html (src/render/spike.ts's synthetic 48-vehicle
+      worst-case scene), this boots the REAL production stack — the actual
+      committed curated level catalog rendered through the real
+      createSceneRenderer + createApp — selected via `?level=N`. Driven by
+      scripts/perf-headless.ts's playwright pass; not part of the shipped
+      game (main.ts never references this file), so it has no bearing on
+      AC#8's bundle-size budget.
+    -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #c5d1e3;
+      }
+      #app {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      #scene-canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene-canvas"></canvas>
+    </div>
+    <script type="module" src="/scripts/curated-perf-app.ts"></script>
+  </body>
+</html>

@@ -26,7 +26,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run test
+      - run: npm run test:levels
       - run: npm run build
+      - run: npm run size
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

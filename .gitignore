@@ -1,6 +1,7 @@
 node_modules/
 dist/
-reports/
+reports/*
+!reports/acceptance.md
 coverage/
 *.log
 .DS_Store
