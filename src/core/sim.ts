@@ -28,8 +28,10 @@
 import type {
   BoosterKind,
   ColorId,
+  CuratedLevelRecord,
   LevelData,
   PassengerState,
+  PolicyId,
   SimState,
   SimStatus,
   SlotState,
@@ -53,7 +55,7 @@ import {
 } from './grid';
 import { CAPACITY, effectiveSlots, FREE_SLOTS, LENGTH, TOTAL_SLOTS } from './rules';
 import { REMIX_MAX_REROLLS, remixTargets } from './tuning';
-import { MAX_STEPS, solveFromSim, verifyAgainstSim } from './solver';
+import { verifyAgainstSim } from './solver';
 
 // See solver.ts's module header for why this cross-import is safe despite
 // solver.ts importing Sim back: every use on both sides is confined to
@@ -390,6 +392,20 @@ export class Sim implements SimApi {
     return scratch;
   }
 
+  /** `level.policies[0]` when `this.level` happens to carry verify
+   * provenance (a CuratedLevelRecord — the curated-50/generated case), used
+   * as verifyAgainstSim's first-attempt hint (R2, plan §4 M1-T6/T7): a
+   * level that needed a non-greedy policy to verify originally is likely to
+   * benefit from trying that same policy first when re-verifying a
+   * booster-transformed candidate derived from it, rather than always
+   * paying for a greedy attempt first. `LevelData` itself has no
+   * `policies` field (it's CuratedLevelRecord-only), so this is a runtime
+   * check, not just a type-level one — plain LevelData falls through to
+   * verifyAgainstSim's own default ('greedy'). */
+  private firstPolicyHint(): PolicyId | undefined {
+    return (this.level as Partial<CuratedLevelRecord>).policies?.[0];
+  }
+
   private tryApplySort(budget: VerifyBudget): boolean {
     if (this.simStatus === 'won') return false;
     // No matching entry anywhere in the queue => reordering is a no-op
@@ -403,7 +419,12 @@ export class Sim implements SimApi {
     const nonMatching = this.queueEntries.filter((e) => !parkedColors.has(e.color));
     const candidateQueue = [...matching, ...nonMatching];
 
-    const result = verifyAgainstSim(() => this.buildCandidateSim(this.vehiclesList, candidateQueue), this.level, budget);
+    const result = verifyAgainstSim(
+      () => this.buildCandidateSim(this.vehiclesList, candidateQueue),
+      this.level,
+      budget,
+      this.firstPolicyHint(),
+    );
     if (!result.accepted) return false;
 
     this.queueEntries = candidateQueue;
@@ -438,7 +459,12 @@ export class Sim implements SimApi {
       v.id === target.id ? { ...v, zone: 'removed' as const, slot: null } : v,
     );
 
-    const result = verifyAgainstSim(() => this.buildCandidateSim(candidateVehicles, candidateQueue), this.level, budget);
+    const result = verifyAgainstSim(
+      () => this.buildCandidateSim(candidateVehicles, candidateQueue),
+      this.level,
+      budget,
+      this.firstPolicyHint(),
+    );
     if (!result.accepted) return false;
 
     for (const [c, r] of cellsOf(target.anchor, target.dir, LENGTH[target.kind])) this.occupancy.delete(cellKey(c, r));
@@ -456,6 +482,7 @@ export class Sim implements SimApi {
     if (targets.length === 0) return false;
 
     const scratchRng = this.makeScratchRng();
+    const firstPolicy = this.firstPolicyHint();
     let solvesUsed = 0;
     for (let attempt = 0; attempt < REMIX_MAX_REROLLS && solvesUsed < budget.maxSolves; attempt++) {
       const recolor = new Map<number, ColorId>();
@@ -463,10 +490,28 @@ export class Sim implements SimApi {
       const candidateVehicles = this.vehiclesList.map((v) =>
         recolor.has(v.id) ? { ...v, color: recolor.get(v.id)! } : v,
       );
-      solvesUsed++;
-      const scratchSim = this.buildCandidateSim(candidateVehicles, this.queueEntries);
-      const result = solveFromSim(scratchSim, this.level, 'greedy', undefined, MAX_STEPS);
-      if (result.won) {
+      // Route through verifyAgainstSim (respecting budget.policies and the
+      // level.policies[0] hint, D3 fix) instead of a raw single greedy
+      // solveFromSim call — a raw greedy-only check ignored budget.policies
+      // entirely, so even an offline caller passing { policies: 'all' }
+      // never got 8-policy escalation on a given recoloring and would
+      // over-reject recolorings that were only provably winnable via a
+      // non-greedy policy. The remaining budget shrinks across the WHOLE
+      // reroll loop (not reset per attempt), so this stays within
+      // budget.maxSolves overall exactly as before.
+      const remainingBudget: VerifyBudget = {
+        policies: budget.policies,
+        maxSolves: budget.maxSolves - solvesUsed,
+        maxMs: budget.maxMs,
+      };
+      const result = verifyAgainstSim(
+        () => this.buildCandidateSim(candidateVehicles, this.queueEntries),
+        this.level,
+        remainingBudget,
+        firstPolicy,
+      );
+      solvesUsed += result.attempts;
+      if (result.accepted) {
         this.rng.seek(scratchRng.cursor);
         this.vehiclesList = candidateVehicles;
         for (const [id, color] of recolor) this.emit({ type: 'vehicleRecolored', vehicleId: id, color });

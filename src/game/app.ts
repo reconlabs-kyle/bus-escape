@@ -77,23 +77,59 @@ export function hasAffordableEscape(sim: SimApi, economy: SaveData): boolean {
 }
 
 /**
- * Wraps `realSim` so `.applyBooster(...)` calls route through `apply`
- * (app.ts's economy-aware `tryUseBooster`) while every other member passes
- * straight through to `realSim` — the same "transparent proxy, functions
- * rebound to the real target" shape as game/bridge.ts's `guardedRenderer`.
- * This is what lets game/input.ts's existing remove-booster tap flow (which
- * calls `sim.applyBooster('remove', vehicleId)` directly, unaware of any
- * economy layer — that file is out of this lane's ownership, see the
- * commit message) gain the exact same charge/coin accounting as the new
- * UI's booster buttons, without editing input.ts at all: both end up
- * calling `.applyBooster` on THIS object, since createApp hands the very
- * same wrapped reference to both `createInputController` and the public
- * `AppApi.sim` getter.
+ * Wraps `realSim` so:
+ * - `.applyBooster(...)` calls route through `apply` (app.ts's
+ *   economy-aware `tryUseBooster`) instead of straight to `realSim`.
+ * - `.tap(...)` and `.setUnlockedSlots(...)` each auto-`settle()` the real
+ *   sim immediately afterward (Critical D1 fix — see below).
+ * - every other member passes straight through to `realSim` — the same
+ *   "transparent proxy, functions rebound to the real target" shape as
+ *   game/bridge.ts's `guardedRenderer`.
+ *
+ * This is what lets game/input.ts's existing tap/remove-booster flow (which
+ * calls `sim.tap(vehicleId)`/`sim.applyBooster('remove', vehicleId)`
+ * directly, unaware of any economy or settle layer — that file is out of
+ * this lane's ownership, see the commit message) gain the exact same
+ * accounting AND boarding behavior as the new UI, without editing input.ts
+ * at all: both end up calling methods on THIS object, since createApp hands
+ * the very same wrapped reference to both `createInputController` and the
+ * public `AppApi.sim` getter.
+ *
+ * D1 (Critical, found in the Wave 4 verification round): the real game path
+ * — main.ts -> createInputController -> `sim.tap(id)` — never called
+ * `step()`/`settle()` on its own. `SimApi.tap()`'s own contract only parks
+ * a vehicle; boarding is a SEPARATE explicit action (sim-api.ts's `step`/
+ * `settle` doc comments), which is correct for the core (P1: no hidden
+ * timing) but means every real tap left the queue frozen — 0 passengers
+ * ever boarded, the remaining counter never moved, and win/stuck could
+ * never fire in actual play. Every test that exercised this path happened
+ * to call `app.sim.settle()` manually right after `tap()`
+ * (test/app.headless.test.ts and friends), which is exactly why this
+ * shipped unnoticed through Wave 4 — see the regression test added
+ * alongside this fix (app.headless.test.ts's "no manual settle()" describe
+ * block) that would have caught it. `setUnlockedSlots(...)` gets the same
+ * treatment defensively, even though today's rules (boarding is gated on
+ * PARKED vehicle color, not slot count) mean it settle()s to a no-op in
+ * practice — a future rule change silently relying on this call site would
+ * otherwise reintroduce the same class of bug.
  */
 function wrapSimWithEconomy(realSim: SimApi, apply: (kind: BoosterKind, arg?: number, budget?: VerifyBudget) => boolean): SimApi {
   return new Proxy(realSim, {
     get(target, prop, receiver) {
       if (prop === 'applyBooster') return apply;
+      if (prop === 'tap') {
+        return (vehicleId: number) => {
+          const result = target.tap(vehicleId);
+          target.settle();
+          return result;
+        };
+      }
+      if (prop === 'setUnlockedSlots') {
+        return (n: number) => {
+          target.setUnlockedSlots(n);
+          target.settle();
+        };
+      }
       const value = Reflect.get(target, prop, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
     },
@@ -170,13 +206,17 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
     if (!rawSim) return false;
     if (!opts.economy) {
       const applied = rawSim.applyBooster(kind, arg, budget);
-      if (applied) refreshStatus();
+      if (applied) {
+        rawSim.settle(); // D1: a booster can newly enable boarding — see wrapSimWithEconomy's doc comment
+        refreshStatus();
+      }
       return applied;
     }
     if (saveData.boosters[kind] <= 0) return false;
     const tentative = mergeEconomy(consumeBooster(saveData, kind));
     const applied = rawSim.applyBooster(kind, arg, budget);
     if (!applied) return false;
+    rawSim.settle();
     setSaveData(tentative);
     refreshStatus();
     return true;
@@ -368,6 +408,7 @@ export const createApp: CreateApp = (opts: CreateAppOptions): AppApi => {
       const result = economyUnlockSlot(saveData);
       if (result === saveData) return false;
       rawSim.setUnlockedSlots(result.unlockedSlots);
+      rawSim.settle(); // D1 — see wrapSimWithEconomy's doc comment (defensive; a no-op under today's rules)
       setSaveData(mergeEconomy(result));
       refreshStatus();
       return true;

@@ -15,10 +15,15 @@ import { smallGeneratorParams } from './fixtures';
 import type { BoosterKind, LevelData } from '../src/core/types';
 
 const OFFLINE_BUDGET = { policies: 'all' as const, maxSolves: 9, maxMs: Number.POSITIVE_INFINITY };
-// remix's reroll loop spends 1 solve per reroll attempt (not per policy —
-// see sim.ts's tryApplyRemix), so its "offline" ceiling is REMIX_MAX_REROLLS
-// (30), not the 9-policy count sort/remove's full-escalation verify uses.
-const OFFLINE_REMIX_BUDGET = { policies: 'greedyFirst' as const, maxSolves: 40, maxMs: Number.POSITIVE_INFINITY };
+// remix's reroll loop now routes each attempt through verifyAgainstSim (D3
+// fix — see sim.ts's tryApplyRemix), so a single reroll can itself escalate
+// through multiple policies before moving on to a fresh recoloring, rather
+// than spending exactly 1 solve per reroll the way the old raw-greedy-only
+// call did. Worst case, REMIX_MAX_REROLLS (30) rerolls x the full 9-policy
+// escalation each is exactly tuning.ts's documented "at most 270 solves"
+// ceiling — this offline property test has unlimited wall-clock (axis D),
+// so it uses that full ceiling rather than an arbitrary smaller number.
+const OFFLINE_REMIX_BUDGET = { policies: 'all' as const, maxSolves: 270, maxMs: Number.POSITIVE_INFINITY };
 
 function setupParked(seed: number) {
   const generated = generateLevel(smallGeneratorParams({ id: seed, seed }));
@@ -282,4 +287,121 @@ describe('booster: reachability of app.ts\'s lost precondition (3 boosters inapp
   // charge/coin exhaustion (an economy-layer concern, deliberately outside
   // canApplyBooster's scope per D2) rather than expecting sim-level rule
   // infeasibility for all 3 simultaneously.
+});
+
+// D2/D3 fix: tryApplySort/tryApplyRemove/tryApplyRemix now pass
+// this.level.policies[0] (when present — a CuratedLevelRecord-shaped
+// LevelData) as verifyAgainstSim's firstPolicy hint, instead of always
+// implicitly defaulting to 'greedy'. Each scenario below is a candidate
+// state (constructed by hand for sort/remove, found by an offline search
+// over generator output for remix) where 'greedy' provably solves it but
+// a specific OTHER named policy provably does NOT — with budget.maxSolves
+// pinned to 1 (exactly one policy attempt, no room to escalate), the
+// applyBooster outcome flips true/false depending on whether the
+// policies[0] hint is actually being read and honored. If the wiring
+// regressed to always trying greedy first, every "hinted" case below would
+// incorrectly return true.
+describe('booster: D2/D3 — sort/remove/remix reverify actually tries level.policies[0] first', () => {
+  it('sort: 2 free slots, 3 lot vehicles (R/P/Q) competing after a parked trigger (W) departs — greedy wins the race, capacityFirst (id-descending tiebreak) does not', () => {
+    // R(id1,color3), P(id2,color1), Q(id3,color2): own columns, immediately
+    // tappable. W(id4,color5): parked first, its departure (once its queue
+    // block is consumed) frees the 2nd of only 2 slots right as R/P/Q's
+    // block begins — capacityFirst ties on capacity (all cars) and
+    // tie-breaks by id descending, so it taps Q then P (ids 3, 2) before
+    // ever trying R (id 1), filling both slots with non-matching colors
+    // while the queue front (color 3, R's) can never be satisfied: stuck.
+    // greedy taps R immediately (its color matches the front) and wins.
+    const level: LevelData = {
+      id: 960,
+      grid: { w: 4, h: 2 },
+      vehicles: [
+        { id: 1, kind: 'car', color: 3, dir: 'N', anchor: [0, 1] },
+        { id: 2, kind: 'car', color: 1, dir: 'N', anchor: [1, 1] },
+        { id: 3, kind: 'car', color: 2, dir: 'N', anchor: [2, 1] },
+        { id: 4, kind: 'car', color: 5, dir: 'N', anchor: [3, 1] },
+      ],
+      queue: [3, 3, 3, 3, 1, 1, 1, 1, 5, 5, 5, 5, 2, 2, 2, 2],
+      freeSlots: 2,
+      difficulty: 1,
+    };
+    const budget = { policies: 'greedyFirst' as const, maxSolves: 1, maxMs: Number.POSITIVE_INFINITY };
+
+    const defaultSim = new Sim(level, { unlockedSlots: 2 });
+    expect(defaultSim.tap(4)).toBe('exited');
+    expect(defaultSim.canApplyBooster('sort')).toBe(true);
+    expect(defaultSim.applyBooster('sort', undefined, budget)).toBe(true); // defaults to greedy -> wins
+
+    const hintedLevel = { ...level, policies: ['capacityFirst'] } as unknown as LevelData;
+    const hintedSim = new Sim(hintedLevel, { unlockedSlots: 2 });
+    expect(hintedSim.tap(4)).toBe('exited');
+    const before = hintedSim.snapshot();
+    expect(hintedSim.applyBooster('sort', undefined, budget)).toBe(false); // capacityFirst -> stuck, rejected
+    expect(hintedSim.snapshot()).toEqual(before); // N5: rejected attempt leaves state untouched
+  });
+
+  it('remove: same R/P/Q race, reached by removing a 4th (S) lot vehicle instead of a sort — same greedy-wins/capacityFirst-fails split', () => {
+    const level: LevelData = {
+      id: 961,
+      grid: { w: 4, h: 2 },
+      vehicles: [
+        { id: 1, kind: 'car', color: 3, dir: 'N', anchor: [0, 1] }, // R
+        { id: 2, kind: 'car', color: 1, dir: 'N', anchor: [1, 1] }, // P
+        { id: 3, kind: 'car', color: 2, dir: 'N', anchor: [2, 1] }, // Q
+        { id: 4, kind: 'car', color: 4, dir: 'N', anchor: [3, 1] }, // S (removed)
+      ],
+      queue: [3, 3, 3, 3, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4],
+      freeSlots: 2,
+      difficulty: 1,
+    };
+    const budget = { policies: 'greedyFirst' as const, maxSolves: 1, maxMs: Number.POSITIVE_INFINITY };
+
+    const defaultSim = new Sim(level, { unlockedSlots: 2 });
+    expect(defaultSim.applyBooster('remove', 4, budget)).toBe(true); // defaults to greedy -> wins
+
+    const hintedLevel = { ...level, policies: ['capacityFirst'] } as unknown as LevelData;
+    const hintedSim = new Sim(hintedLevel, { unlockedSlots: 2 });
+    const before = hintedSim.snapshot();
+    expect(hintedSim.applyBooster('remove', 4, budget)).toBe(false); // capacityFirst -> stuck, rejected
+    expect(hintedSim.snapshot()).toEqual(before);
+  });
+
+  it('remix: a generator-produced level (found by offline search) where greedy solves the recolored candidate but depthFirst does not', () => {
+    // Hand-frozen output of generateLevel({ id:1, seed:1, w:6, h:6,
+    // colors:4, vehicleCount:6, kindMix:{car:.5,shortBus:.3,longBus:.2},
+    // densityMax:.6, targetFreeRatio:.4, shuffleStrength:'strong',
+    // freeSlots:4 }) — frozen rather than generated live so this test
+    // doesn't depend on generator.ts's exact output staying byte-identical
+    // over time; found by searching generator output for a case with this
+    // property, not hand-derived (remix's RNG-recolor makes hand-deriving
+    // one impractical — see this describe block's header comment).
+    const level: LevelData = {
+      id: 1,
+      seed: 1,
+      grid: { w: 6, h: 6 },
+      vehicles: [
+        { id: 1, kind: 'shortBus', color: 2, dir: 'N', anchor: [0, 3] },
+        { id: 2, kind: 'car', color: 0, dir: 'W', anchor: [4, 0] },
+        { id: 3, kind: 'car', color: 1, dir: 'N', anchor: [2, 1] },
+        { id: 4, kind: 'shortBus', color: 0, dir: 'W', anchor: [1, 4] },
+        { id: 5, kind: 'shortBus', color: 1, dir: 'S', anchor: [5, 4] },
+        { id: 6, kind: 'car', color: 0, dir: 'N', anchor: [0, 1] },
+      ],
+      queue: [1, 0, 1, 1, 0, 0, 0, 1, 0, 1, 0, 2, 0, 2, 1, 0, 2, 0, 1, 2, 2, 0, 0, 1, 1, 0, 1, 0, 0, 2],
+      freeSlots: 4,
+      difficulty: 1,
+    };
+    const budget = { policies: 'greedyFirst' as const, maxSolves: 1, maxMs: Number.POSITIVE_INFINITY };
+
+    const defaultSim = new Sim(level, { unlockedSlots: 4 });
+    expect(defaultSim.tap(5)).toBe('exited');
+    expect(defaultSim.canApplyBooster('remix')).toBe(true);
+    expect(defaultSim.applyBooster('remix', undefined, budget)).toBe(true); // defaults to greedy -> wins
+
+    const hintedLevel = { ...level, policies: ['depthFirst'] } as unknown as LevelData;
+    const hintedSim = new Sim(hintedLevel, { unlockedSlots: 4 });
+    expect(hintedSim.tap(5)).toBe('exited');
+    const before = hintedSim.snapshot();
+    expect(hintedSim.applyBooster('remix', undefined, budget)).toBe(false); // depthFirst's first draw -> unsolvable, rejected
+    expect(hintedSim.snapshot()).toEqual(before); // N5: rngCursor included — rejected reroll leaves it untouched too
+  });
 });
