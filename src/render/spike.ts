@@ -15,7 +15,7 @@ import type { ColorId, Dir, VehicleDef, VehicleKind } from '../core/types';
 import { CAPACITY } from '../core/rules';
 import { buildBaseScene, buildToonGradientMap, createRenderer, FLOOR_ZONES } from './scene';
 import { createCamera, fitCameraToGrid } from './camera';
-import { CELL_SIZE, gridToWorld, spawnerWorld, zoneStartZ, zoneWorldDepth, type GridSpec, type WorldPoint } from './layout';
+import { CELL_SIZE, lotGridToWorld, spawnerWorld, type GridSpec } from './layout';
 import { buildSeatLayout, buildVehicleMesh, setVehicleParked, setVehicleTransform, type VehicleMesh } from './vehicles';
 import { PeopleRenderer } from './people';
 import { EffectsSystem } from './effects';
@@ -33,30 +33,16 @@ const KIND_CYCLE: VehicleKind[] = ['car', 'car', 'car', 'shortBus', 'shortBus', 
 const DIR_CYCLE: Dir[] = ['N', 'E', 'S', 'W'];
 
 /**
- * Contract gap found while wiring this up (worth flagging to the layout.ts
- * owner / M3-T4 sceneBinder, plan §4 W1-T1): `gridToWorld` documents itself
- * as "grid centered on the world origin" — i.e. it treats the LOT's own
- * (col,row) space as centered at world Z=0 — while `zoneStartZ`/`slotWorld`/
- * `spawnerWorld` all place the lot zone at `zoneStartZ('lot', grid)`, which
- * is nowhere near Z=0 once facadeHud/queuePlaza/slotStrip/road are stacked
- * ahead of it (12x10 -> lot center at Z ≈ 14, not 0 — confirmed by running
- * both against the same grid). camera.ts's fitCameraToGrid targets the
- * zone-stack's lot Z, so anything placed via raw gridToWorld ends up
- * entirely outside the camera frustum (18+ world units away) and gets
- * frustum-culled — which is what actually happened here (a real headless
- * run showed 23 draw calls against the ~120 the node budget proxy expects
- * for this same scene, before this fix).
- *
- * `lotWorldPoint` is the local reconciliation: shift gridToWorld's
- * lot-local Z by the lot zone's actual stacked Z center. sceneBinder.ts
- * (Wave 3) will need the same offset unless layout.ts grows an official
- * helper for it.
+ * EA-2 (plan Execution Amendments): this used to be a local reconciliation
+ * for a `gridToWorld`/zone-stacking coordinate mismatch discovered while
+ * wiring this spike up (raw `gridToWorld` output landed ~14 world units
+ * outside the camera frustum for a 12x10 grid and got frustum-culled — a
+ * real headless run measured 23 draw calls against the ~120 the node budget
+ * proxy expected for this same scene). layout.ts now exports the official
+ * fix as `lotGridToWorld`; this is just a local alias so the rest of this
+ * file's call sites don't change.
  */
-function lotWorldPoint(col: number, row: number, grid: GridSpec): WorldPoint {
-  const p = gridToWorld(col, row, grid);
-  const lotZ = zoneStartZ('lot', grid) + zoneWorldDepth('lot', grid) / 2;
-  return { x: p.x, y: p.y, z: p.z + lotZ };
-}
+const lotWorldPoint = lotGridToWorld;
 
 function buildSpikeVehicleDefs(): VehicleDef[] {
   return Array.from({ length: SPIKE_VEHICLE_COUNT }, (_, i) => ({

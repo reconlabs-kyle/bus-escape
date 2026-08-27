@@ -97,6 +97,44 @@ export function worldToGrid(point: Pick<WorldPoint, 'x' | 'z'>, grid: GridSpec):
 }
 
 /**
+ * World-space Z offset of the lot zone's own center (EA-2, plan Execution
+ * Amendments: ".omc/plans/ralplan-bus-escape-web-game.md" — "gridToWorld(원점
+ * 중심)와 zoneStartZ/slotWorld/spawnerWorld(존 누적 배치)의 좌표 관례
+ * 불일치"). `gridToWorld` documents the LOT's own (col,row) space as centered
+ * on world Z=0, but every other zone-aware helper here (`zoneStartZ`,
+ * `slotWorld`, `spawnerWorld`) places zones by cumulative stacking, where the
+ * lot zone sits far from Z=0 once facadeHud/queuePlaza/slotStrip/road are
+ * stacked ahead of it. This is the single offset that reconciles the two —
+ * every lot-space grid<->world conversion (vehicle placement, routing,
+ * sceneBinder) must go through `lotGridToWorld`/`worldToLotGrid` below rather
+ * than reimplementing this addition locally (that reimplementation is
+ * exactly what src/render/spike.ts's old `lotWorldPoint` used to do before
+ * EA-2 promoted it to this official helper).
+ */
+export function lotZOffset(grid: GridSpec): number {
+  return zoneStartZ('lot', grid) + zoneWorldDepth('lot', grid) / 2;
+}
+
+/**
+ * Grid (col, row) -> world point WITHIN THE LOT ZONE specifically — combines
+ * `gridToWorld`'s per-cell math with the lot zone's actual stacked Z offset
+ * (EA-2). This is the canonical conversion every lot-space caller (vehicle
+ * placement, `src/game/routing.ts`, `src/game/sceneBinder.ts`) must use;
+ * `gridToWorld` itself stays zone-agnostic (used directly only by
+ * `slotWorld`/`spawnerWorld`/`worldToGrid`, none of which are lot-relative).
+ */
+export function lotGridToWorld(col: number, row: number, grid: GridSpec): WorldPoint {
+  const p = gridToWorld(col, row, grid);
+  return { x: p.x, y: p.y, z: p.z + lotZOffset(grid) };
+}
+
+/** Inverse of `lotGridToWorld` — a world point within the lot zone -> its
+ * containing grid cell. */
+export function worldToLotGrid(point: Pick<WorldPoint, 'x' | 'z'>, grid: GridSpec): { col: number; row: number } {
+  return worldToGrid({ x: point.x, z: point.z - lotZOffset(grid) }, grid);
+}
+
+/**
  * World position of boarding slot `index` (0..rules.TOTAL_SLOTS-1). Slot
  * positions are fixed regardless of lock state — locked slots occupy their
  * position and just render a lock overlay (see core/types.ts SlotState
