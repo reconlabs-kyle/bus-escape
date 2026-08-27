@@ -203,12 +203,35 @@ function getWorker(): Worker | null {
     instance.onerror = (event: ErrorEvent) => {
       // A worker-level failure (e.g. a syntax/load error) can't be
       // attributed to any single pending request id — reject them all so
-      // callers don't hang forever, then fall back to sync generation for
-      // any future request (worker is left in place but every pending
-      // caller has already been unblocked).
+      // callers don't hang forever.
+      //
+      // M3 fix (Phase 4 review, Major): this used to leave the dead
+      // `worker` reference in place after unblocking pending callers, with
+      // a comment claiming "fall back to sync generation for any future
+      // request" that the code never actually did — getWorker()'s
+      // `if (worker !== undefined) return worker` short-circuit would keep
+      // handing out this SAME broken (but still non-null/non-undefined)
+      // instance forever, and postMessage into a worker whose script
+      // already failed to load never gets a response (no onmessage, and
+      // browsers don't re-fire onerror for further messages into an
+      // already-failed worker) — so every subsequent
+      // generateEndlessLevelAsync() call hung forever. With M4-T4's
+      // loading modal awaiting exactly this promise and no way to dismiss
+      // it, that's a full game lock, not just a missed level.
+      //
+      // Terminating and clearing the reference here makes `worker` become
+      // `null` (not `undefined`) — getWorker()'s `worker !== undefined`
+      // check is then satisfied by the cached `null` itself, so it
+      // returns `null` directly WITHOUT attempting `new Worker(...)`
+      // again (verified: this is a one-strike circuit breaker, not a
+      // per-call retry). `generateEndlessLevelAsync`'s own `!w` branch
+      // then takes over permanently, matching what this comment always
+      // claimed it did.
       const err = new Error(`endless: worker error: ${event.message}`);
       for (const [, entry] of pending) entry.reject(err);
       pending.clear();
+      instance.terminate();
+      worker = null;
     };
     worker = instance;
   } catch {
