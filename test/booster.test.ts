@@ -1,10 +1,12 @@
 // AC#3 — all 3 boosters, offline property tests (sort/remix/remove each
 // applied to random generated levels, checked to leave the level still
-// completable), the runtime budget (R8: remix reroll loop bounded by
-// maxSolves<=12 by construction — see sim.ts's tryApplyRemix loop guard —
-// and empirically bounded in wall-clock time here since src/core/** may
-// never read the clock itself, P1), N5 (false return => fully unchanged
-// state), and canApplyBooster(kind) driving applyBooster's own gate.
+// completable), the runtime budget (R8: remix's candidate loop — see
+// sim.ts's tryApplyRemix — spends cumulative solves across
+// remixSwapCandidates()'s deterministic, priority-ordered list, bounded by
+// budget.maxSolves<=12 by construction at runtime, and empirically bounded
+// in wall-clock time here since src/core/** may never read the clock
+// itself, P1), N5 (false return => fully unchanged state), and
+// canApplyBooster(kind) driving applyBooster's own gate.
 
 import { describe, expect, it } from 'vitest';
 import { Sim } from '../src/core/sim';
@@ -15,14 +17,19 @@ import { smallGeneratorParams } from './fixtures';
 import type { BoosterKind, LevelData } from '../src/core/types';
 
 const OFFLINE_BUDGET = { policies: 'all' as const, maxSolves: 9, maxMs: Number.POSITIVE_INFINITY };
-// remix's reroll loop now routes each attempt through verifyAgainstSim (D3
-// fix — see sim.ts's tryApplyRemix), so a single reroll can itself escalate
-// through multiple policies before moving on to a fresh recoloring, rather
-// than spending exactly 1 solve per reroll the way the old raw-greedy-only
-// call did. Worst case, REMIX_MAX_REROLLS (30) rerolls x the full 9-policy
-// escalation each is exactly tuning.ts's documented "at most 270 solves"
-// ceiling — this offline property test has unlimited wall-clock (axis D),
-// so it uses that full ceiling rather than an arbitrary smaller number.
+// remix's candidate loop routes each swap candidate's attempt through
+// verifyAgainstSim (D3 fix — see sim.ts's tryApplyRemix), so a single
+// candidate can itself escalate through multiple policies before moving on
+// to the next candidate, rather than spending exactly 1 solve per
+// candidate. EA-3 replaced the old "N random reroll guesses" design with
+// remixSwapCandidates()'s deterministic, priority-ordered list — sim.ts no
+// longer caps how many candidates it tries by REMIX_MAX_REROLLS, only by
+// this budget's maxSolves being exhausted — but 270 (= the old
+// REMIX_MAX_REROLLS(30) x the full 9-policy escalation) remains the sizing
+// this offline property test's ceiling was derived from and is still a
+// generous cumulative-solves budget for it. This offline property test has
+// unlimited wall-clock (axis D), so it uses that full ceiling rather than
+// an arbitrary smaller number.
 const OFFLINE_REMIX_BUDGET = { policies: 'all' as const, maxSolves: 270, maxMs: Number.POSITIVE_INFINITY };
 
 function setupParked(seed: number) {
@@ -239,11 +246,17 @@ describe('booster: canApplyBooster(\'sort\') means "would have a real effect" (L
 });
 
 describe('booster: reachability of app.ts\'s lost precondition (3 boosters inapplicable + no more slots to unlock)', () => {
-  it('with all slots already unlocked and the lot empty: sort and remove are both false in a genuine stuck state', () => {
+  it('with all slots already unlocked and the lot empty: all 3 boosters are false in a genuine stuck state (EA-3)', () => {
     // 7 same-length cars, one per slot when unlockedSlots = TOTAL_SLOTS (7),
     // each a distinct color, all immediately tappable — parking all 7 fills
     // every active slot while the whole queue is an 8th, unrelated color
-    // and the lot is left empty (nothing more to tap).
+    // and the lot is left empty (nothing more to tap). Under EA-3's
+    // swap-based remix, an empty lot means there is no possible swap
+    // partner for any parked vehicle — remixSwapCandidates is necessarily
+    // empty — so all 3 boosters read false simultaneously here, unlike the
+    // previous (now superseded) "any parked vehicle" design under which
+    // remix was unconditionally true whenever genuinely stuck and this
+    // combination was mathematically unreachable (prior round's finding).
     const level: LevelData = {
       id: 912,
       grid: { w: TOTAL_SLOTS, h: 2 },
@@ -262,14 +275,13 @@ describe('booster: reachability of app.ts\'s lost precondition (3 boosters inapp
     for (let id = 1; id <= TOTAL_SLOTS; id++) expect(sim.tap(id)).toBe('exited');
     expect(sim.status).toBe('stuck');
     expect(sim.snapshot().unlockedSlots).toBe(TOTAL_SLOTS); // no locked slot left to unlock
+    expect(sim.snapshot().vehicles.filter((v) => v.zone === 'lot')).toHaveLength(0); // lot empty -> no swap partner exists
 
     expect(sim.canApplyBooster('sort')).toBe(false); // queue is entirely color 0, matches nothing parked
-    expect(sim.canApplyBooster('remove')).toBe(false); // lot is empty (no targets) AND stuck (no real effect either way)
-    // canApplyBooster('remix') is TRUE here (7 parked vehicles) — see note
-    // below. This scenario reaches 2 of the 3 rule-level preconditions
-    // app.ts's lost condition needs; the third does not close at the sim
-    // level under remix's current (team-lead-endorsed) semantics.
-    expect(sim.canApplyBooster('remix')).toBe(true);
+    expect(sim.canApplyBooster('remove')).toBe(false); // lot empty (no targets) AND stuck (no real effect either way)
+    expect(sim.canApplyBooster('remix')).toBe(false); // lot empty -> no lot vehicle to swap a parked color with
+    // This is exactly app.ts's lost-condition sim-level precondition:
+    // all 3 canApplyBooster false, reached from a real stuck state.
   });
 
   it('remove stays false while stuck even when a lot target genuinely exists (real-effect principle, not just "no targets")', () => {
@@ -304,22 +316,6 @@ describe('booster: reachability of app.ts\'s lost precondition (3 boosters inapp
     expect(sim.applyBooster('remove', 5)).toBe(false); // tryApplyRemove agrees, and changes nothing
     expect(sim.snapshot()).toEqual(before);
   });
-
-  // NOT SATISFIABLE AT THE SIM LEVEL, documented rather than forced: rule 7
-  // stuck requires every ACTIVE slot occupied, and unlockedSlotsCount can
-  // never be below rules.FREE_SLOTS (4, enforced by setUnlockedSlots'
-  // validation and the constructor's effectiveSlots() default) — so any
-  // genuinely 'stuck' sim always has >= 4 parked vehicles, and
-  // canApplyBooster('remix') (kept as "any parked vehicle exists", per
-  // team-lead direction: a successful remix is verify()-gated to guarantee
-  // a win, so it's always a genuine escape attempt when there's anything to
-  // recolor) is therefore unconditionally true throughout every reachable
-  // stuck episode. "3 canApplyBooster all false" while sim.status ===
-  // 'stuck' is mathematically unreachable under this contract — flagged to
-  // team-lead; app.ts's lost condition likely needs to fold in remix's
-  // charge/coin exhaustion (an economy-layer concern, deliberately outside
-  // canApplyBooster's scope per D2) rather than expecting sim-level rule
-  // infeasibility for all 3 simultaneously.
 });
 
 // D2/D3 fix: tryApplySort/tryApplyRemove/tryApplyRemix now pass
@@ -398,15 +394,16 @@ describe('booster: D2/D3 — sort/remove/remix reverify actually tries level.pol
     expect(hintedSim.snapshot()).toEqual(before);
   });
 
-  it('remix: a generator-produced level (found by offline search) where greedy solves the recolored candidate but depthFirst does not', () => {
+  it('remix: a generator-produced level (found by offline search) where greedy solves the swap candidate but depthFirst does not', () => {
     // Hand-frozen output of generateLevel({ id:1, seed:1, w:6, h:6,
     // colors:4, vehicleCount:6, kindMix:{car:.5,shortBus:.3,longBus:.2},
     // densityMax:.6, targetFreeRatio:.4, shuffleStrength:'strong',
     // freeSlots:4 }) — frozen rather than generated live so this test
     // doesn't depend on generator.ts's exact output staying byte-identical
     // over time; found by searching generator output for a case with this
-    // property, not hand-derived (remix's RNG-recolor makes hand-deriving
-    // one impractical — see this describe block's header comment).
+    // property under EA-3's swap-based remix (deterministic, so a direct
+    // search rather than an RNG-dependent one — see this describe block's
+    // header comment).
     const level: LevelData = {
       id: 1,
       seed: 1,
@@ -427,15 +424,17 @@ describe('booster: D2/D3 — sort/remove/remix reverify actually tries level.pol
 
     const defaultSim = new Sim(level, { unlockedSlots: 4 });
     expect(defaultSim.tap(5)).toBe('exited');
+    expect(defaultSim.tap(6)).toBe('exited');
     expect(defaultSim.canApplyBooster('remix')).toBe(true);
     expect(defaultSim.applyBooster('remix', undefined, budget)).toBe(true); // defaults to greedy -> wins
 
     const hintedLevel = { ...level, policies: ['depthFirst'] } as unknown as LevelData;
     const hintedSim = new Sim(hintedLevel, { unlockedSlots: 4 });
     expect(hintedSim.tap(5)).toBe('exited');
+    expect(hintedSim.tap(6)).toBe('exited');
     const before = hintedSim.snapshot();
-    expect(hintedSim.applyBooster('remix', undefined, budget)).toBe(false); // depthFirst's first draw -> unsolvable, rejected
-    expect(hintedSim.snapshot()).toEqual(before); // N5: rngCursor included — rejected reroll leaves it untouched too
+    expect(hintedSim.applyBooster('remix', undefined, budget)).toBe(false); // depthFirst's attempt on the top swap candidate fails, rejected
+    expect(hintedSim.snapshot()).toEqual(before); // N5: state fully unchanged on rejection
   });
 });
 

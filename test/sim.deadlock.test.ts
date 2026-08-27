@@ -29,6 +29,29 @@ function deadlockLevelWithMatch(): LevelData {
   return { ...level, id: 905, vehicles: level.vehicles.map((v, i) => (i === 3 ? { ...v, color: 0 } : v)) };
 }
 
+// Same deadlock shape as deadlockLevel() (4 same-color(1) cars fill all 4
+// slots, queue front color 0), PLUS a 5th car (id 5, color 0) left in the
+// lot rather than tapped. EA-3's swap-based remix needs a same-kind LOT
+// vehicle to swap colors WITH (see tuning.ts's remixSwapCandidates) — an
+// independent recolor of an already-parked vehicle (the old, pre-EA-3
+// design this test originally exercised) is no longer how remix works, and
+// C2's proof established it never could have been made to work safely
+// (recoloring in isolation breaks the per-color capacity balance
+// invariant). deadlockLevel() itself is deliberately left untouched here:
+// the rule-7-detection tests, the N5/remove-no-target test, and the
+// setUnlockedSlots escape-path tests all rely on the lot being fully empty
+// after tapping ids 1-4, which car 5 (left untapped) would break if added
+// to that shared fixture instead of this dedicated one.
+function deadlockLevelWithSwapTarget(): LevelData {
+  const level = deadlockLevel();
+  return {
+    ...level,
+    id: 906,
+    grid: { w: 5, h: 2 },
+    vehicles: [...level.vehicles, { id: 5, kind: 'car', color: 0, dir: 'N', anchor: [4, 1] }],
+  };
+}
+
 describe('sim.deadlock: rule 7 detection', () => {
   it('fires stuck exactly once when all active slots fill with non-matching colors', () => {
     const events: SimEmission[] = [];
@@ -61,8 +84,11 @@ describe('sim.deadlock: rule 7 detection', () => {
 });
 
 describe('sim.deadlock: escape path (a) — applyBooster', () => {
-  it('remix can recolor a parked vehicle to match the queue front and escape stuck', () => {
-    const sim = new Sim(deadlockLevel(), { unlockedSlots: 4 });
+  it('remix can swap a parked vehicle with a same-kind lot vehicle to match the queue front and escape stuck (EA-3)', () => {
+    // deadlockLevelWithSwapTarget: cars 1-4 (color 1) fill all 4 slots
+    // (stuck, front color 0); car 5 (color 0) is left in the lot as the
+    // swap partner remixSwapCandidates needs — see its doc comment.
+    const sim = new Sim(deadlockLevelWithSwapTarget(), { unlockedSlots: 4 });
     for (let id = 1; id <= 4; id++) sim.tap(id);
     expect(sim.status).toBe('stuck');
     expect(sim.canApplyBooster('remix')).toBe(true);

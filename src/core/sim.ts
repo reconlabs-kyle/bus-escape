@@ -41,7 +41,7 @@ import type {
 } from './types';
 import type { SimEmission, SimEvent } from './events';
 import type { SimApi, SimOptions } from './sim-api';
-import { hashLevelSeed, mulberry32, randInt, type RngLike } from './rng';
+import { hashLevelSeed, mulberry32, type RngLike } from './rng';
 import {
   buildOccupancy,
   cellKey,
@@ -54,7 +54,7 @@ import {
   type Occupancy,
 } from './grid';
 import { CAPACITY, effectiveSlots, FREE_SLOTS, LENGTH, TOTAL_SLOTS } from './rules';
-import { REMIX_MAX_REROLLS, remixTargets } from './tuning';
+import { remixSwapCandidates } from './tuning';
 import { verifyAgainstSim } from './solver';
 
 // See solver.ts's module header for why this cross-import is safe despite
@@ -236,14 +236,16 @@ export class Sim implements SimApi {
         // order, so a match anywhere is reachable, not just at index 0).
         return this.hasSortableMatch();
       case 'remix':
-        // Kept as "at least one parked vehicle" (not narrowed further):
-        // a successful remix is verified to guarantee a win before it
-        // commits (tryApplyRemix), so as long as there's something to
-        // recolor it is always a genuine, real escape attempt — unlike
-        // sort, there's no cheap-to-check "would this specific reroll
-        // help" predicate short of actually attempting the reroll+verify,
-        // which is exactly what applyBooster('remix') does.
-        return remixTargets(this.snapshot()).length > 0;
+        // EA-3: "real effect" now means a valid, useful capacity-matched
+        // swap candidate exists at all (remixSwapCandidates already only
+        // returns pairs whose lot-side color is actually still needed
+        // somewhere in the remaining queue — see its doc comment). If
+        // none exists (no empty parked vehicle, no lot vehicle of a
+        // matching kind, or no lot vehicle whose color is still needed),
+        // remix genuinely has nothing to offer — this is what closes the
+        // "3 canApplyBooster all false" gap the old "any parked vehicle"
+        // check left permanently open (previous round's finding).
+        return remixSwapCandidates(this.snapshot()).length > 0;
       case 'remove':
         // Same "real effect" principle as sort (quality-review finding,
         // design-acknowledged limitation): remove trims capacity-worth of
@@ -405,16 +407,6 @@ export class Sim implements SimApi {
     return scratch;
   }
 
-  /** Independent PRNG positioned at the same cursor as `this.rng`, used to
-   * draw trial values (remix reroll candidates) without consuming the real
-   * cursor — only committed (via this.rng.seek) on success, so a failed
-   * remix leaves rngCursor byte-for-byte unchanged (N5). */
-  private makeScratchRng(): RngLike {
-    const scratch = mulberry32(this.seed);
-    scratch.seek(this.rng.cursor);
-    return scratch;
-  }
-
   /** `level.policies[0]` when `this.level` happens to carry verify
    * provenance (a CuratedLevelRecord — the curated-50/generated case), used
    * as verifyAgainstSim's first-attempt hint (R2, plan §4 M1-T6/T7): a
@@ -505,96 +497,48 @@ export class Sim implements SimApi {
     return true;
   }
 
+  /**
+   * EA-3 (plan Execution Amendments) — remix as a capacity-matched color
+   * SWAP between an empty parked vehicle and a lot vehicle, replacing the
+   * earlier "independently recolor every parked vehicle" design (kept in
+   * git history). That design was mathematically incapable of ever
+   * resolving a genuine stuck state on any solvable level (proven and
+   * empirically confirmed 372/372 zero-slack on the curated 50 —
+   * see tuning.ts's remixSwapCandidates doc comment for the balance-
+   * invariant proof this swap approach is built to satisfy by
+   * construction). This is fully deterministic — no RNG involved at all,
+   * since remixSwapCandidates enumerates the actual finite set of valid,
+   * useful swaps rather than drawing random guesses — so unlike the old
+   * design, this.rng is never touched by a remix call.
+   *
+   * The loop below is bounded by budget.maxSolves alone, not
+   * REMIX_MAX_REROLLS: that constant's role (bounding a worst case of
+   * repeated *random* guesses before giving up) doesn't carry over to a
+   * deterministic, priority-ordered candidate list — every candidate here
+   * is a genuine, non-repeating, real attempt, so artificially stopping
+   * early just discards a legitimate option. Real-world curated-50 stuck
+   * states have up to several dozen candidates (median ~29, several with
+   * 80+), so this materially matters — measured via the reproduction
+   * harness at review time: capping at REMIX_MAX_REROLLS (30) left real
+   * successes on the table in roughly half of stuck encounters that had
+   * more candidates than that.
+   */
   private tryApplyRemix(budget: VerifyBudget): boolean {
     if (this.simStatus === 'won') return false;
-    const targets = remixTargets(this.snapshot());
-    if (targets.length === 0) return false;
+    const candidates = remixSwapCandidates(this.snapshot());
+    if (candidates.length === 0) return false;
 
-    const scratchRng = this.makeScratchRng();
     const firstPolicy = this.firstPolicyHint();
-    const frontColor = this.queueEntries[0]?.color;
-
-    // C2 fix (quality-review finding — real-world remix success was 0/372
-    // on the curated 50, and remained 0/372 even at a 270-solve offline
-    // budget: not a budget/luck problem, a balance problem). Recoloring a
-    // parked vehicle changes how much of the level's TOTAL remaining
-    // capacity is available for its old color vs. its new one. Levels here
-    // are tightly balanced (queue length == sum of ALL vehicle capacities,
-    // no slack anywhere) — a naive "recolor everyone uniform-random"
-    // reassignment (or even "front's color -> one random target, random
-    // for the rest") almost always strands some other color's remaining
-    // demand with too little supply, or over-supplies a color and
-    // permanently parks a vehicle that can never fill (and never departs,
-    // eating a slot forever) — both make full winnability impossible
-    // regardless of solve budget, which is exactly the 0% this reproduced.
-    //
-    // A reassignment is *safe* for the color a target currently holds iff
-    // the rest of the level's remaining capacity in that color (i.e. not
-    // counting this target) still covers the remaining queue demand for
-    // it — moving this target away can't strand anyone. Only targets
-    // passing that check are candidates to receive the front's color;
-    // every other target is left at its current color rather than also
-    // randomized, since an untouched target can't newly break balance.
-    const remainingCapacityByColor = new Map<ColorId, number>();
-    const targetRemainingCapacity = new Map<number, number>();
-    for (const v of this.vehiclesList) {
-      if (v.zone !== 'lot' && v.zone !== 'slot') continue;
-      const remainingCap = CAPACITY[v.kind] - v.boarded;
-      remainingCapacityByColor.set(v.color, (remainingCapacityByColor.get(v.color) ?? 0) + remainingCap);
-      if (targets.includes(v.id)) targetRemainingCapacity.set(v.id, remainingCap);
-    }
-    const demandByColor = new Map<ColorId, number>();
-    for (const e of this.queueEntries) demandByColor.set(e.color, (demandByColor.get(e.color) ?? 0) + 1);
-
-    const safeTargets = targets.filter((id) => {
-      const v = this.vehiclesList.find((x) => x.id === id)!;
-      const ownCap = targetRemainingCapacity.get(id) ?? 0;
-      const restCapacity = (remainingCapacityByColor.get(v.color) ?? 0) - ownCap;
-      const demand = demandByColor.get(v.color) ?? 0;
-      return restCapacity >= demand;
-    });
-    // If nothing is strictly safe (every target's color is exactly
-    // cornered, as in the example above), fall back to trying all targets
-    // anyway — verify() is still the final, authoritative gate (P2); this
-    // is only a heuristic for which attempts are worth spending budget on.
-    const candidatePool = safeTargets.length > 0 ? safeTargets : targets;
-
     let solvesUsed = 0;
-    for (let attempt = 0; attempt < REMIX_MAX_REROLLS && solvesUsed < budget.maxSolves; attempt++) {
-      const recolor = new Map<number, ColorId>();
-      if (frontColor !== undefined && candidatePool.length > 0) {
-        // Cycle deterministically through the candidate pool for the first
-        // full pass (attempt < candidatePool.length): a random pick from a
-        // small (often size-1) pool would otherwise waste whole attempts
-        // re-trying the exact same single-target reassignment. Once every
-        // candidate has had its solo turn, later attempts additionally
-        // perturb one more *safe* target (never a cornered one) to a fresh
-        // random color, exploring 2-change combinations before giving up.
-        const luckyTarget = candidatePool[attempt % candidatePool.length]!;
-        recolor.set(luckyTarget, frontColor);
-        if (attempt >= candidatePool.length && safeTargets.length > 1) {
-          const extra = safeTargets[randInt(scratchRng, 0, safeTargets.length)]!;
-          if (extra !== luckyTarget) recolor.set(extra, randInt(scratchRng, 0, this.colorCount) as ColorId);
-        }
-      } else {
-        // No queue left (shouldn't normally coincide with 'stuck', but
-        // stay well-defined) or genuinely nothing to reassign -- still
-        // draw one value so scratchRng's cursor stays deterministic across
-        // attempts regardless of which branch ran.
-        randInt(scratchRng, 0, this.colorCount);
-      }
-      const candidateVehicles = this.vehiclesList.map((v) =>
-        recolor.has(v.id) ? { ...v, color: recolor.get(v.id)! } : v,
-      );
-      // Route through verifyAgainstSim (respecting budget.policies and the
-      // level.policies[0] hint, D3 fix) instead of a raw single greedy
-      // solveFromSim call — a raw greedy-only check ignored budget.policies
-      // entirely, so even an offline caller passing { policies: 'all' }
-      // never got 8-policy escalation on a given recoloring and would
-      // over-reject recolorings that were only provably winnable via a
-      // non-greedy policy. The remaining budget shrinks across the WHOLE
-      // reroll loop (not reset per attempt), so this stays within
-      // budget.maxSolves overall exactly as before.
+    for (let i = 0; i < candidates.length && solvesUsed < budget.maxSolves; i++) {
+      const { parkedId, lotId } = candidates[i]!;
+      const parked = this.vehiclesList.find((v) => v.id === parkedId)!;
+      const lot = this.vehiclesList.find((v) => v.id === lotId)!;
+      const candidateVehicles = this.vehiclesList.map((v) => {
+        if (v.id === parkedId) return { ...v, color: lot.color };
+        if (v.id === lotId) return { ...v, color: parked.color };
+        return v;
+      });
       const remainingBudget: VerifyBudget = {
         policies: budget.policies,
         maxSolves: budget.maxSolves - solvesUsed,
@@ -608,16 +552,14 @@ export class Sim implements SimApi {
       );
       solvesUsed += result.attempts;
       if (result.accepted) {
-        this.rng.seek(scratchRng.cursor);
         this.vehiclesList = candidateVehicles;
-        for (const [id, color] of recolor) this.emit({ type: 'vehicleRecolored', vehicleId: id, color });
+        this.emit({ type: 'vehicleRecolored', vehicleId: parkedId, color: lot.color });
+        this.emit({ type: 'vehicleRecolored', vehicleId: lotId, color: parked.color });
         this.emit({ type: 'queueChanged', reason: 'remix', queue: this.queueEntries.map((e) => e.color) });
         this.reevaluateEscape();
         return true;
       }
     }
-    // All rerolls (or the shared budget) exhausted — this.rng untouched, so
-    // rngCursor stays exactly where it was (N5).
     return false;
   }
 }
