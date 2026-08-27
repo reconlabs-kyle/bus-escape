@@ -79,3 +79,24 @@ export function isCuratedLevelRecord(value: unknown): value is CuratedLevelRecor
   }
   return true;
 }
+
+/**
+ * Validates a raw parsed value as a `CuratedLevelRecord[]`, throwing a
+ * descriptive error naming the first offending index rather than silently
+ * dropping bad entries. Lives here (not in a loader module) because it has
+ * no filesystem/bundler dependency of its own — both `src/levels/index.ts`
+ * (browser-safe, static JSON import) and `src/levels/node-loader.ts`
+ * (node:fs, lazy) validate through this same function, so neither has to
+ * depend on the other just to share it.
+ */
+export function parseLevelCatalog(data: unknown): CuratedLevelRecord[] {
+  if (!Array.isArray(data)) {
+    throw new Error('levels: catalog must be a JSON array of CuratedLevelRecord entries');
+  }
+  data.forEach((record, index) => {
+    if (!isCuratedLevelRecord(record)) {
+      throw new Error(`levels: catalog[${index}] failed CuratedLevelRecord validation`);
+    }
+  });
+  return data as CuratedLevelRecord[];
+}

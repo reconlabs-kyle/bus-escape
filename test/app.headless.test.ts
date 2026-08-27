@@ -216,7 +216,7 @@ describe('M3-T5 app.headless — deadlock -> stuck -> lost determination', () =>
 
 describe.runIf(LEVELS_JSON_EXISTS)('M3-T5 app.headless — L1..L50 curated catalog sequential replay (AC#1)', () => {
   it('loads every curated level in order and replays its stored taps to a win', async () => {
-    const { getLevel } = await import('../src/levels/index');
+    const { getLevel } = await import('../src/levels/node-loader');
     const levels = Array.from({ length: 50 }, (_, i) => getLevel(i + 1));
     const renderer = createNullRenderer();
     const app = createApp({ renderer, bridge: 'immediate', levels });

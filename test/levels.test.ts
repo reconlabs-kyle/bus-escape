@@ -8,8 +8,9 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { isCuratedLevelRecord, isLevelData } from '../src/levels/schema';
-import { __resetCacheForTests, getLevel, hasLevel, levelCatalog, levelCount, parseLevelCatalog } from '../src/levels/index';
+import { isCuratedLevelRecord, isLevelData, parseLevelCatalog } from '../src/levels/schema';
+import { levelCatalog } from '../src/levels/index';
+import { __resetCacheForTests, getLevel, hasLevel, levelCount } from '../src/levels/node-loader';
 import type { CuratedLevelRecord, LevelData, VehicleDef } from '../src/core/types';
 import { CAPACITY } from '../src/core/rules';
 import { verify } from '../src/core/solver';
