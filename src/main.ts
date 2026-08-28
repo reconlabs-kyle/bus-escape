@@ -26,6 +26,7 @@ import { createHud } from './ui/hud';
 import { createBoosters } from './ui/boosters';
 import { createSlots } from './ui/slots';
 import { createModals } from './ui/modals';
+import { isDebugRequested, mountDebugOverlay } from './ui/debug-overlay';
 import type { LevelData } from './core/types';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#scene-canvas');
@@ -93,6 +94,15 @@ function boot(): void {
   const savedLevel = store.load().level;
   const startId = levels.some((l) => l.id === savedLevel) ? savedLevel : levels[0]!.id;
   app.loadLevel(startId);
+
+  if (isDebugRequested()) {
+    mountDebugOverlay(document.body, {
+      canvas: canvas!,
+      onSimEventText: (cb) => {
+        app.onSimEvent((e) => cb(`${e.event.type} rem=${app.sim.snapshot().remaining}`));
+      },
+    });
+  }
 
   // Highest level id this app currently knows about — starts at the
   // curated catalog's max and advances by exactly 1 each time an endless
